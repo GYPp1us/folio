@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 export type SavedSettings = {
+  preferences?: Partial<import("../shared/preferences.ts").Preferences>;
   setupComplete?: boolean;
   oauth?: string;
   translateUrl?: string;

@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import type { ReactNode, RefObject } from "react";
 import { memo, useContext, useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -7,6 +8,7 @@ import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArtifactLink } from "./rich-context";
 import { InlineAsset, ReplyImage } from "./RichMedia";
+import { CodeBlock } from "./ToolContent";
 import { richParts, replaceRich, safeImageUrl } from "../shared/rich";
 export { ArtifactLink } from "./rich-context";
 export async function api<T>(
@@ -64,7 +66,7 @@ export function Modal({
         >
           <div className="modal-head">
             <Dialog.Title>{title}</Dialog.Title>
-            <Dialog.Close className="icon" aria-label="关闭">
+            <Dialog.Close className="icon" aria-label={t("关闭")}>
               <X size={17} />
             </Dialog.Close>
           </div>
@@ -161,6 +163,22 @@ export const RichText = memo(function RichText({
   const components = useMemo<Components>(
     () => ({
       p: ({ children }) => <div className="markdown-paragraph">{children}</div>,
+      pre: ({ node, children }) => {
+        const code = node?.children[0];
+        if (!code || code.type !== "element" || code.tagName !== "code")
+          return <pre>{children}</pre>;
+        const names = code.properties.className;
+        const language =
+          (Array.isArray(names) ? names : [])
+            .map(String)
+            .find((name) => name.startsWith("language-"))
+            ?.slice(9) || "";
+        const source = code.children
+          .map((child) => (child.type === "text" ? child.value : ""))
+          .join("")
+          .replace(/\n$/, "");
+        return <CodeBlock text={source} language={language} />;
+      },
       img: ({ src, alt }) => {
         if (!rich)
           return (
@@ -223,8 +241,8 @@ export function CopyButton({ text }: { text: string }) {
   return (
     <button
       className="icon"
-      title="复制"
-      aria-label="复制"
+      title={t("复制")}
+      aria-label={t("复制")}
       onClick={() =>
         void navigator.clipboard.writeText(text).then(() => {
           setCopied(true);

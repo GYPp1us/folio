@@ -8,6 +8,7 @@ import { parse, serialize } from "parse5";
 import { Store } from "./store.ts";
 import { makeSandboxSpawner, sandbox } from "./sandbox.ts";
 import { gateway, tunnel } from "./report-bridge.ts";
+import { snapshotZip } from "./report-archive.ts";
 import { fileType, localizeInline, previewHtml } from "./media.ts";
 import { recentDialogue, translateCatalog } from "./translator.ts";
 import { maskOutput, detect, protect, restore } from "./privacy.ts";
@@ -66,12 +67,15 @@ export class Reports {
       .run(report.id, this.store.seal(report), Date.parse(report.createdAt));
     return report;
   }
-  get(id: string): Report {
+  private stored(id: string): Report {
     const row = this.store.db
       .prepare("SELECT data FROM reports WHERE id=?")
       .get(id) as { data: string } | undefined;
     if (!row) throw fail("发布不存在", 404);
-    const value = this.store.open<Report>(row.data);
+    return this.store.open<Report>(row.data);
+  }
+  get(id: string): Report {
+    const value = this.stored(id);
     if (
       value.expiresAt &&
       Date.parse(value.expiresAt) < Date.now() &&
@@ -87,12 +91,57 @@ export class Reports {
         .all() as { id: string }[]
     ).map((row) => this.get(row.id));
   }
+  forSession(sessionId: string) {
+    const items = this.list().filter(
+      (report) => report.sessionId === sessionId,
+    );
+    const legacy = items.filter((report) => !report.runId);
+    if (legacy.length) {
+      const blocks = this.store
+        .blocks(sessionId)
+        .filter((block) => block.kind === "tool_result");
+      const turns = this.store
+        .messages(sessionId)
+        .filter((message) => message.role === "user" && message.runId)
+        .reverse();
+      for (const report of legacy) {
+        const link = "/report/" + report.id + "/";
+        const match = blocks.find(
+          (block) =>
+            block.original.includes(link) ||
+            JSON.stringify(block.data || "").includes(link),
+        );
+        report.runId =
+          match?.runId ||
+          turns.find((message) => message.createdAt <= report.createdAt)?.runId;
+      }
+    }
+    return items;
+  }
   async status(report: Report) {
-    if (report.kind === "service" && report.state === "running") {
+    if (
+      report.kind === "service" &&
+      this.stored(report.id).state === "running"
+    ) {
       try {
         const result = await gateway("/status", { id: report.id });
-        if (result.state === "stopped")
-          return this.save({ ...report, state: "stopped" });
+        const latest = this.stored(report.id);
+        if (
+          latest.state === "running" &&
+          latest.expiresAt === report.expiresAt
+        ) {
+          if (result.state === "stopped")
+            return this.save({ ...latest, state: "stopped" });
+          if (
+            result.expiresAt &&
+            Date.parse(latest.expiresAt || "") !== result.expiresAt * 1000
+          )
+            return this.save({
+              ...latest,
+              expiresAt: new Date(result.expiresAt * 1000).toISOString(),
+            });
+        }
+        return this.get(report.id);
       } catch {}
     }
     return report;
@@ -110,6 +159,7 @@ export class Reports {
       port?: number;
       ttlMinutes?: number;
     },
+    runId?: string,
   ) {
     const session = this.store.session(sessionId);
     if (!session) throw fail("会话不存在", 404);
@@ -117,6 +167,7 @@ export class Reports {
       id: randomUUID(),
       repo: session.repo,
       sessionId,
+      runId,
       title: options.title || "未命名发布",
       createdAt: new Date().toISOString(),
       kind: options.command ? "service" : "static",
@@ -317,12 +368,46 @@ export class Reports {
     const report = this.get(id);
     if (report.kind === "service") {
       await gateway("/stop", { id });
-      report.state = "stopped";
+      return this.save({ ...this.get(id), state: "stopped" });
     }
     return this.save(report);
   }
-  async remove(id: string) {
+  async renew(id: string, expectedExpiresAt: unknown) {
     const report = this.get(id);
+    if (
+      report.kind !== "service" ||
+      report.state !== "running" ||
+      !report.expiresAt
+    )
+      throw fail("仅运行中的服务可续期", 409);
+    if (
+      typeof expectedExpiresAt !== "string" ||
+      report.expiresAt !== expectedExpiresAt
+    )
+      throw fail("有效期已更新，请刷新后重试", 409);
+    const result = await gateway("/renew", {
+      id,
+      expected: Date.parse(expectedExpiresAt) / 1000,
+    });
+    const latest = this.get(id);
+    if (latest.state !== "running") throw fail("服务已停止", 409);
+    return this.save({
+      ...latest,
+      expiresAt: new Date(result.expiresAt * 1000).toISOString(),
+    });
+  }
+  archive(id: string) {
+    const report = this.get(id);
+    if (report.kind !== "static") throw fail("仅静态快照可导出");
+    const self = this;
+    function* entries(): Generator<[string, Buffer]> {
+      for (const name of Object.keys(report.files || {}))
+        yield [name, self.read(report, name)];
+    }
+    return snapshotZip(entries());
+  }
+  async remove(id: string) {
+    const report = this.stored(id);
     if (report.kind === "service" && report.state === "running")
       await this.stop(id);
     this.store.db.prepare("DELETE FROM reports WHERE id=?").run(id);
@@ -374,13 +459,31 @@ export function registerReports(
     string,
     { id: string; login: string; expires: number }
   >();
-  app.get("/api/reports", async () =>
-    (
-      await Promise.all(reports.list().map((report) => reports.status(report)))
-    ).map(({ command, ...report }) => report),
+  app.get<{ Querystring: { sessionId?: string } }>(
+    "/api/reports",
+    async (req) => {
+      if (req.query.sessionId)
+        return reports
+          .forSession(req.query.sessionId)
+          .map(
+            ({ command, catalog, translatedCatalog, files, ...report }) =>
+              report,
+          );
+      const items = await Promise.all(
+        reports.list().map((report) => reports.status(report)),
+      );
+      return items.map(({ command, ...report }) => report);
+    },
   );
-  app.get<{ Params: { id: string } }>("/api/reports/:id", (req) =>
-    reports.status(reports.get(req.params.id)),
+  const detail = (report: Report) =>
+    report.kind === "service"
+      ? {
+          ...report,
+          sourceSessionAvailable: !!reports.store.session(report.sessionId),
+        }
+      : report;
+  app.get<{ Params: { id: string } }>("/api/reports/:id", async (req) =>
+    detail(await reports.status(reports.get(req.params.id))),
   );
   app.post<{ Params: { id: string } }>("/api/reports/:id/view", async (req) => {
     const report = await reports.status(reports.get(req.params.id)),
@@ -393,10 +496,29 @@ export function registerReports(
       login: req.cookies.folio_session || "",
       expires: Date.now() + 12 * 3600000,
     });
-    return { report, src: `/report/${report.id}/content/${cap}/` };
+    return {
+      report: detail(report),
+      src: `/report/${report.id}/content/${cap}/`,
+    };
   });
-  app.post<{ Params: { id: string } }>("/api/reports/:id/stop", (req) =>
-    reports.stop(req.params.id),
+  app.post<{ Params: { id: string } }>("/api/reports/:id/stop", async (req) =>
+    detail(await reports.stop(req.params.id)),
+  );
+  app.post<{ Params: { id: string }; Body: { expiresAt?: string } }>(
+    "/api/reports/:id/renew",
+    (req) => reports.renew(req.params.id, req.body?.expiresAt),
+  );
+  app.get<{ Params: { id: string } }>(
+    "/api/reports/:id/download",
+    (req, reply) =>
+      reply
+        .type("application/zip")
+        .header(
+          "content-disposition",
+          `attachment; filename="folio-${req.params.id}.zip"`,
+        )
+        .header("cache-control", "no-store")
+        .send(reports.archive(req.params.id)),
   );
   app.delete<{ Params: { id: string } }>("/api/reports/:id", async (req) => {
     await reports.remove(req.params.id);

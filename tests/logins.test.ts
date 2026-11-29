@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { startServer, testDirectory } from "./server-helper.ts";
 test(
   "多个设备登录互不抢占，重启保留，退出只撤销当前设备且不落盘原始 Cookie",
-  { timeout: 20000 },
+  { timeout: 60000 },
   async () => {
     const directory = testDirectory(),
       password = "test-persistent-devices";

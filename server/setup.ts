@@ -7,6 +7,7 @@ import { hashPassword } from "./settings.ts";
 import { sandbox } from "./sandbox.ts";
 import type { Store } from "./store.ts";
 import { thinkingOff } from "./translator.ts";
+import { endpoint, endpointKey } from "./provider-settings.ts";
 import { LOGIN_SECONDS, type LoginRegistry } from "./logins.ts";
 
 const fail = (message: string, statusCode = 400) =>
@@ -16,9 +17,13 @@ const version: string = JSON.parse(
 ).version;
 const instanceId = randomBytes(12).toString("hex");
 const buildPath = new URL("../dist/build.json", import.meta.url);
-const build: string | undefined = existsSync(buildPath)
-  ? JSON.parse(readFileSync(buildPath, "utf8")).build
-  : undefined;
+function servedBuild(): string | undefined {
+  try {
+    return JSON.parse(readFileSync(buildPath, "utf8")).build;
+  } catch {
+    return undefined;
+  } // A build can be swapped while an older client polls.
+}
 const connectionSchema = z.object({
   oauthToken: z.string().max(8192).optional(),
   translatorUrl: z.string().max(2048).url().or(z.literal("")),
@@ -41,7 +46,7 @@ export function registerSetup(
     ok: true,
     version,
     instance: instanceId,
-    build,
+    build: servedBuild(),
   }));
   app.get("/api/setup/status", async (req) => {
     const unlocked =
@@ -98,6 +103,12 @@ export function registerSetup(
       .discriminatedUnion("kind", [
         z.object({ kind: z.literal("sandbox") }),
         connectionSchema.extend({ kind: z.literal("translator") }),
+        connectionSchema.extend({
+          kind: z.literal("vision"),
+          visionUrl: z.string().max(2048),
+          visionKey: z.string().max(8192).optional(),
+          visionModel: z.string().max(200),
+        }),
       ])
       .parse(req.body);
     if (b.kind === "sandbox") {
@@ -108,43 +119,102 @@ export function registerSetup(
         detail: image,
       };
     }
-    const url = b.translatorUrl || config.translateUrl;
+    const textUrl = endpoint(b.translatorUrl || config.translateUrl);
+    const url =
+      b.kind === "vision" ? endpoint(b.visionUrl || textUrl) : textUrl;
     if (!url || !["https:", "http:"].includes(new URL(url).protocol))
       throw fail("请填写 HTTP(S) 翻译接口地址");
-    const key = b.translatorKey || config.translateKey;
+    const textKey = endpointKey(
+      textUrl,
+      config.translateUrl,
+      b.translatorKey,
+      config.translateKey,
+    );
+    const key =
+      b.kind === "vision"
+        ? endpointKey(
+            url,
+            config.visionUrl || config.translateUrl,
+            b.visionKey,
+            config.visionKey,
+          ) || endpointKey(url, textUrl, undefined, textKey)
+        : textKey;
+    const model =
+      b.kind === "vision"
+        ? b.visionModel || b.translatorModel
+        : b.translatorModel;
+    const visionTest = b.kind === "vision";
     const response = await fetch(url.replace(/\/$/, "") + "/chat/completions", {
       method: "POST",
+      redirect: "error",
       signal: AbortSignal.timeout(25000),
       headers: {
         "content-type": "application/json",
         ...(key ? { authorization: `Bearer ${key}` } : {}),
       },
       body: JSON.stringify({
-        model: b.translatorModel,
+        model,
         ...thinkingOff(
-          b.translatorModel,
+          model,
           b.translatorProtocol || config.translatorProtocol,
-          b.translatorUrl,
+          url,
         ),
         temperature: 0,
         max_tokens: 60,
         messages: [
           {
             role: "system",
-            content:
-              "Translate into English. Preserve __YJ_TEST_ABC__ exactly. Return only the translation.",
+            content: visionTest
+              ? "Identify the dominant color of the supplied image. Answer with one English color name."
+              : "Translate into English. Preserve __YJ_TEST_ABC__ exactly. Return only the translation.",
           },
-          { role: "user", content: "你好 __YJ_TEST_ABC__" },
+          {
+            role: "user",
+            content: visionTest
+              ? [
+                  { type: "text", text: "What color is this image?" },
+                  {
+                    type: "image_url",
+                    image_url: {
+                      url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAAA1BMVEUAAP+KeNJXAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAG0lEQVRYhe3BgQAAAADDoPlT3+AEVQEAAAB0DRBAAAGx1LfoAAAAAElFTkSuQmCC",
+                    },
+                  },
+                ]
+              : "你好 __YJ_TEST_ABC__",
+          },
         ],
       }),
     });
-    if (!response.ok) throw fail(`翻译连接测试返回 HTTP ${response.status}`);
-    const result = (await response.json()) as {
+    if (!response.ok) {
+      const hint =
+        response.status === 401 || response.status === 403
+          ? "检查此端点的 API Key 和访问权限。"
+          : response.status === 404
+            ? "检查接口基础路径和模型名称。"
+            : response.status === 429
+              ? "服务限流或额度不足。"
+              : response.status >= 500
+                ? "上游服务异常，请稍后重试。"
+                : "检查模型、协议和输入类型。";
+      throw fail(`翻译连接测试返回 HTTP ${response.status}。${hint}`);
+    }
+    const result = (await response.json().catch(() => {
+      throw fail("接口返回了非 JSON 响应，请检查 API 基础路径。");
+    })) as {
       choices?: { message?: { content?: string } }[];
     };
-    const translated = result.choices?.[0]?.message?.content || "";
+    const value = result?.choices?.[0]?.message?.content;
+    const translated = typeof value === "string" ? value : "";
+    if (visionTest) {
+      if (!/\bblue\b|蓝色/i.test(translated))
+        throw fail(
+          "接口已响应，但未识别测试图的颜色。请检查模型的视觉输入能力。",
+        );
+      return { ok: true, message: "视觉接口已接收测试图并返回说明。" };
+    }
     if (
-      !translated.includes("__YJ_TEST_ABC__") ||
+      (translated.match(/__YJ_[A-Za-z0-9_]+__/g) || []).join() !==
+        "__YJ_TEST_ABC__" ||
       /\p{Script=Han}/u.test(translated)
     )
       throw fail("服务可达，但测试译文或占位符校验未通过。请调整模型。");
@@ -176,8 +246,13 @@ export function registerSetup(
     persistConfig({
       setupComplete: true,
       oauth: b.oauthToken || config.oauth,
-      translateUrl: b.translatorUrl || config.translateUrl,
-      translateKey: b.translatorKey || config.translateKey,
+      translateUrl: endpoint(b.translatorUrl || config.translateUrl),
+      translateKey: endpointKey(
+        b.translatorUrl || config.translateUrl,
+        config.translateUrl,
+        b.translatorKey,
+        config.translateKey,
+      ),
       translateModel: b.translatorModel,
       translatorProtocol: b.translatorProtocol || config.translatorProtocol,
       retentionDays: b.retentionDays,

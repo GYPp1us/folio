@@ -10,8 +10,14 @@ function frame(stream: number, value: Buffer | string) {
 export async function fakeServices(
   options: {
     steeringInterrupt?: boolean;
+    beforeSandboxStart?: () => Promise<void>;
     trace?: boolean;
+    planSteps?: {
+      content: string;
+      status: "completed" | "in_progress" | "pending";
+    }[];
     latencyMs?: number;
+    invalidTranslationMarker?: string;
     tracePauseMs?: number;
     streamChunks?: string[];
     streamPauseMs?: number;
@@ -84,23 +90,32 @@ export async function fakeServices(
         const value = payload.current_message;
         const toEnglish = request.messages[0].content.includes("English");
         let output =
-          payload.current_kind === "page_catalog"
-            ? JSON.stringify(
-                Object.fromEntries(
-                  Object.entries(JSON.parse(value)).map(([k, v]) => [
-                    k,
-                    "中文：" + v,
-                  ]),
-                ),
-              )
-            : payload.current_kind === "output_image"
-              ? JSON.stringify({
-                  description_en: "A diagram with a Start label",
-                  description_zh: "流程图，Start：开始",
-                })
-              : toEnglish
-                ? value.replace(/[\p{Script=Han}，。；：]+/gu, " translated ")
-                : "已完成：" + value;
+          Array.isArray(content) && plain === "What color is this image?"
+            ? "Blue"
+            : payload.current_kind === "page_catalog"
+              ? JSON.stringify(
+                  Object.fromEntries(
+                    Object.entries(JSON.parse(value)).map(([k, v]) => [
+                      k,
+                      "中文：" + v,
+                    ]),
+                  ),
+                )
+              : payload.current_kind === "output_image"
+                ? JSON.stringify({
+                    description_en: "A diagram with a Start label",
+                    description_zh: "流程图，Start：开始",
+                  })
+                : toEnglish
+                  ? value.replace(/[\p{Script=Han}，。；：]+/gu, " translated ")
+                  : "已完成：" + value;
+        if (
+          toEnglish &&
+          options.invalidTranslationMarker &&
+          typeof value === "string" &&
+          value.includes(options.invalidTranslationMarker)
+        )
+          output = "异常译文";
         res.setHeader("content-type", "application/json");
         res.end(
           JSON.stringify({
@@ -162,6 +177,26 @@ export async function fakeServices(
           exit.writeInt32BE(valid ? 0 : 1);
           res.end(frame(3, exit));
         });
+        return;
+      }
+      if (
+        args[0] === "--print" &&
+        args.includes("--safe-mode") &&
+        args.includes("--no-session-persistence")
+      ) {
+        res.write(
+          frame(
+            1,
+            JSON.stringify({
+              type: "result",
+              subtype: "success",
+              is_error: false,
+              result: "OK",
+              usage: { output_tokens: 1 },
+            }),
+          ),
+        );
+        res.end(frame(3, Buffer.alloc(4)));
         return;
       }
       if (args[0] === "auth") {
@@ -257,6 +292,16 @@ export async function fakeServices(
                     name: "Read",
                     input: { file_path: attachedPath || "/work/example.txt" },
                   },
+                  ...(options.planSteps
+                    ? [
+                        {
+                          type: "tool_use",
+                          id: "plan-1",
+                          name: "TodoWrite",
+                          input: { todos: options.planSteps },
+                        },
+                      ]
+                    : []),
                 ],
                 stop_reason: "tool_use",
                 stop_sequence: null,
@@ -295,6 +340,15 @@ export async function fakeServices(
                         ]
                       : "File has three lines.",
                   },
+                  ...(options.planSteps
+                    ? [
+                        {
+                          type: "tool_result",
+                          tool_use_id: "plan-1",
+                          content: "Plan updated.",
+                        },
+                      ]
+                    : []),
                 ],
               },
             });
@@ -441,7 +495,13 @@ export async function fakeServices(
                 categories: [],
               };
             else if (type === "mcp_status") response = { mcpServers: [] };
-            else if (type === "rewind_files")
+            else if (type === "cancel_async_message") {
+              const index = pending.findIndex(
+                (item) => item.uuid === request.message_uuid,
+              );
+              if (index >= 0) pending.splice(index, 1);
+              response = { cancelled: index >= 0 };
+            } else if (type === "rewind_files")
               response = { canRewind: true, filesChanged: ["README.md"] };
             else if (type === "interrupt") {
               clearTimeout(timer);
@@ -502,7 +562,11 @@ export async function fakeServices(
       return;
     }
     res.setHeader("content-type", "application/json");
-    if (url.startsWith("/sandbox/status"))
+    if (url === "/sandbox/start" && options.beforeSandboxStart)
+      void options
+        .beforeSandboxStart()
+        .then(() => res.end(JSON.stringify({ ok: true })));
+    else if (url.startsWith("/sandbox/status"))
       res.end(JSON.stringify({ running: true, exists: true }));
     else if (url === "/sandbox/image/status")
       res.end(JSON.stringify({ version: "test-cli", image: "test" }));

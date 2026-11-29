@@ -1,6 +1,26 @@
-import { useState } from "react";
-import { Languages, ChevronRight, Wrench } from "lucide-react";
-import { api, Busy, JsonView, RichText } from "./ui";
+import { useEffect, useState } from "react";
+import {
+  Languages,
+  ChevronRight,
+  Wrench,
+  FileText,
+  Search,
+  FileDiff as FileDiffIcon,
+  Terminal,
+  Network,
+  ListChecks,
+  Brain,
+} from "lucide-react";
+import { api, Busy, JsonView, RichText, CopyButton } from "./ui";
+import {
+  toolKind,
+  toolInput,
+  string,
+  toolName,
+  exitCode,
+  object,
+} from "../shared/tool-view";
+import { FileDiff, PlanList } from "./ToolContent";
 import type { TraceBlock, TranslationState } from "../shared/types";
 import { isToolDetail } from "../shared/tool-progress";
 export type TextView = "zh" | "both" | "original";
@@ -93,6 +113,56 @@ function DetailText({ block, view }: { block: TraceBlock; view: TextView }) {
     <BlockText original={block.original} chinese={block.chinese} view={view} />
   );
 }
+function ResultText({
+  block,
+  view,
+  terminal,
+}: {
+  block: TraceBlock;
+  view: TextView;
+  terminal: boolean;
+}) {
+  if (!terminal) return <DetailText block={block} view={view} />;
+  const zh =
+    block.chinese && block.chinese !== block.original ? block.chinese : "";
+  const pieces =
+    view === "both" && zh
+      ? [
+          ["中文", zh],
+          ["原文", block.original],
+        ]
+      : [["", view !== "original" && zh ? zh : block.original]];
+  return (
+    <>
+      {pieces.map(([label, text]) => (
+        <div key={label} className="terminal-output">
+          {label && <span className="language-label">{label}</span>}
+          <pre className="tool-command">
+            <code>{text}</code>
+          </pre>
+        </div>
+      ))}
+    </>
+  );
+}
+function Elapsed({ start, end }: { start: string; end?: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (end) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [end]);
+  const seconds = ((end ? Date.parse(end) : now) - Date.parse(start)) / 1000;
+  if (!Number.isFinite(seconds) || seconds < 0) return null;
+  const label =
+    seconds < 1
+      ? "<1 s"
+      : seconds < 60
+        ? Math.floor(seconds) + " s"
+        : Math.floor(seconds / 60) + "m " + Math.floor(seconds % 60) + "s";
+  return <time aria-label={"耗时 " + label}>{label}</time>;
+}
+
 export function ToolDetail({
   block,
   results,
@@ -100,53 +170,156 @@ export function ToolDetail({
   onError,
   open,
   onOpenChange,
+  active,
+  parentLabel,
 }: {
   open?: boolean;
   onOpenChange?: (value: boolean) => void;
+  active?: boolean;
+  parentLabel?: string;
   block: TraceBlock;
   results: TraceBlock[];
   view: TextView;
   onError: (text: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const kind = toolKind(block),
+    name = toolName(block),
+    input = toolInput(block);
+  const last = results.findLast((record) => record.kind === "tool_result");
+  const failed = !!object(last?.data).isError,
+    code = kind === "command" ? exitCode(last) : undefined;
+  const running =
+    block.kind === "tool" && !last && (active ?? results.length > 0);
+  const status =
+    block.kind !== "tool"
+      ? (
+          {
+            thinking: "思考",
+            tool_description: "说明",
+            tool_result: "结果",
+            tool_progress: "进度",
+          } as Record<string, string>
+        )[block.kind]
+      : failed
+        ? "失败"
+        : object(last?.data).staged
+          ? "待审阅"
+          : object(last?.data).backgroundTaskId
+            ? "已转后台"
+            : object(last?.data).interrupted
+              ? "已中断"
+              : last
+                ? kind === "command"
+                  ? "成功"
+                  : "已返回"
+                : running
+                  ? "运行中"
+                  : "调用";
+  const headings = {
+    read: "读取文件",
+    search: name === "LS" ? "浏览目录" : "检索",
+    edit: name === "Write" ? "写入文件" : "编辑文件",
+    command: "命令",
+    agent: "子代理",
+    plan: "执行计划",
+    other: block.title,
+  };
+  const Icon = {
+    read: FileText,
+    search: Search,
+    edit: FileDiffIcon,
+    command: Terminal,
+    agent: Network,
+    plan: ListChecks,
+    other: block.kind === "thinking" ? Brain : Wrench,
+  }[kind];
+  const file = string(input.file_path || input.notebook_path || input.path),
+    command = string(input.command);
+  const label =
+    kind === "command"
+      ? command.split("\n")[0]
+      : kind === "agent"
+        ? string(input.description || input.subagent_type)
+        : kind === "search"
+          ? string(input.pattern || input.path)
+          : kind === "plan"
+            ? string(input.subject)
+            : file;
+  const isExpanded = open ?? expanded;
+  const todos =
+    name === "TodoWrite" && Array.isArray(input.todos)
+      ? input.todos.map(object).map((item) => ({
+          label: string(item.content),
+          status: string(item.status),
+        }))
+      : [];
   return (
-    <div className={`process-row ${block.parentToolId ? "subagent" : ""}`}>
-      <details
-        open={open ?? expanded}
-        onToggle={(e) => {
-          setExpanded(e.currentTarget.open);
-          onOpenChange?.(e.currentTarget.open);
-        }}
-      >
-        <summary>
-          <ChevronRight className="process-chevron" size={11} />
-          <Wrench size={12} />
-          <span>{block.title}</span>
-          <small>
-            {block.kind === "thinking"
-              ? "思考"
-              : block.kind === "tool_description"
-                ? "说明"
-                : block.kind === "tool_result"
-                  ? "结果"
-                  : block.kind === "tool_progress"
-                    ? "进度"
-                    : results.some(
-                          (result) =>
-                            result.kind === "tool_result" &&
-                            (result.data as any)?.isError,
-                        )
-                      ? "失败"
-                      : results.some((result) => result.kind === "tool_result")
-                        ? "已返回"
-                        : results.length
-                          ? "运行中"
-                          : "调用"}
+    <div
+      className={`process-row execution-card tool-${kind} ${block.parentToolId ? "subagent" : ""}`}
+      data-tool-kind={kind}
+    >
+      <details open={isExpanded}>
+        <summary
+          title={label || block.title}
+          onClick={(event) => {
+            event.preventDefault();
+            const next = !isExpanded;
+            setExpanded(next);
+            onOpenChange?.(next);
+          }}
+        >
+          <Icon className="execution-icon" size={15} />
+          <span className="execution-heading">
+            {headings[kind]}
+            {label && <strong>{label}</strong>}
+          </span>
+          {(last || running) && (
+            <Elapsed start={block.createdAt} end={last?.createdAt} />
+          )}
+          <small
+            className="tool-state"
+            data-state={
+              failed ? "error" : running ? "running" : last ? "done" : undefined
+            }
+          >
+            {status}
+            {code !== undefined ? ` · ${code}` : ""}
           </small>
+          <ChevronRight className="process-chevron" size={12} />
         </summary>
-        {(open ?? expanded) && (
+        {isExpanded && (
           <div className="process-detail">
-            <DetailText block={block} view={view} />
+            {block.parentToolId && (
+              <p className="agent-owner">
+                <Network size={12} /> {parentLabel || "子代理"} 的执行步骤
+              </p>
+            )}
+            {kind === "command" && command && (
+              <div className="command-source">
+                <span>{name === "Bash" ? "$" : "PS"}</span>
+                <pre>
+                  <code>{command}</code>
+                </pre>
+                <CopyButton text={command} />
+              </div>
+            )}
+            {kind === "edit" && <FileDiff block={block} results={results} />}
+            {kind === "plan" && todos.length > 0 && <PlanList items={todos} />}
+            {kind === "agent" && (
+              <div className="agent-assignment">
+                <Network size={15} />
+                <div>
+                  <strong>{string(input.subagent_type) || "子代理"}</strong>
+                  <p>{string(input.prompt || input.description)}</p>
+                </div>
+              </div>
+            )}
+            {(kind === "other" ||
+              block.chinese ||
+              (!command && kind === "command")) && (
+              <DetailText block={block} view={view} />
+            )}
             {block.data != null && (
               <details className="raw-details">
                 <summary>原始详情</summary>
@@ -154,19 +327,34 @@ export function ToolDetail({
               </details>
             )}
             {results.map((result) => (
-              <div className="process-result" key={result.id}>
+              <section className="process-result" key={result.id}>
                 <div className="process-result-head">
-                  <span>{result.title}</span>
+                  <span>
+                    {kind === "agent" && result.kind === "tool_result"
+                      ? "子代理产出"
+                      : result.title}
+                  </span>
                   <Translation block={result} onError={onError} />
+                  <CopyButton
+                    text={
+                      view === "original"
+                        ? result.original
+                        : result.chinese || result.original
+                    }
+                  />
                 </div>
-                <DetailText block={result} view={view} />
+                <ResultText
+                  block={result}
+                  view={view}
+                  terminal={kind === "command"}
+                />
                 {result.data != null && (
                   <details className="raw-details">
-                    <summary>原始详情</summary>
+                    <summary>结果元数据</summary>
                     <JsonView value={result.data} />
                   </details>
                 )}
-              </div>
+              </section>
             ))}
           </div>
         )}

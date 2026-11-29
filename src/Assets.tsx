@@ -8,7 +8,7 @@ import {
   X,
   AtSign,
 } from "lucide-react";
-import { api, Busy, Modal, Picker } from "./ui";
+import { api, Busy, Picker } from "./ui";
 import { AssetImage } from "./RichMedia";
 import { TranslateButton } from "./Process";
 import type { Asset } from "../shared/types";
@@ -126,13 +126,11 @@ export function AssetRail({
 export function AssetPreview({
   asset: a,
   all,
-  onClose,
   onUpdate,
   onError,
 }: {
   asset?: Asset;
   all: Asset[];
-  onClose: () => void;
   onUpdate: (a: Asset) => void;
   onError: (s: string) => void;
 }) {
@@ -213,15 +211,10 @@ export function AssetPreview({
   const translatable =
     a.origin === "output" && (a.kind === "html" || a.kind === "image");
   return (
-    <Modal
-      open={!!a}
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-      title={a.title || a.name}
-      description={`${a.name} · ${bytesLabel(a.size)}`}
-      wide
-    >
+    <div className="canvas-asset">
+      <p className="muted">
+        {a.name} · {bytesLabel(a.size)}
+      </p>
       {a.approval === "pending" ? (
         <div className="form asset-decisions">
           <p>
@@ -369,6 +362,6 @@ export function AssetPreview({
           )}
         </>
       )}
-    </Modal>
+    </div>
   );
 }

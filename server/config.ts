@@ -4,6 +4,7 @@ import { loadSettings, saveSettings, type SavedSettings } from "./settings.ts";
 const directory = process.env.DATA_DIR || ".runtime";
 const saved = loadSettings(directory);
 export const config = {
+  preferences: saved.preferences ?? {},
   port: Number(process.env.PORT || 3210),
   host: process.env.HOST || "127.0.0.1",
   sandboxUrl: process.env.CC_SANDBOX_URL || "http://127.0.0.1:8123",
@@ -41,6 +42,7 @@ export const config = {
 export const hasPassword = () => !!(config.password || config.passwordHash);
 export function persistConfig(overrides: SavedSettings = {}) {
   const settings: SavedSettings = {
+    preferences: config.preferences,
     setupComplete: config.setupComplete,
     oauth: config.oauth,
     translateUrl: config.translateUrl,

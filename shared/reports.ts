@@ -3,6 +3,8 @@ export type Report = {
   title: string;
   repo: string;
   sessionId: string;
+  sourceSessionAvailable?: boolean;
+  runId?: string;
   kind: "static" | "service";
   createdAt: string;
   expiresAt?: string;
@@ -17,3 +19,7 @@ export type Report = {
   translatedCatalog?: Record<string, string>;
   translationState?: "none" | "pending" | "done" | "error";
 };
+
+export function reportReopenPrompt(report: Pick<Report, "id" | "title">) {
+  return `请在本会话的原有上下文中重新发布临时服务“${report.title}”（原发布 ${report.id}），并提供新的预览链接。`;
+}

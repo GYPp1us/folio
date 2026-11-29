@@ -1,3 +1,4 @@
+import { formatLocale } from "./appearance";
 import { useEffect, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { api, Busy } from "./ui";
@@ -128,7 +129,7 @@ export function QuotaWidget({
           onClick={onOpen}
           title={
             row?.resetsAt
-              ? `下次重置：${new Date(row.resetsAt).toLocaleString()}`
+              ? `下次重置：${new Date(row.resetsAt).toLocaleString(formatLocale())}`
               : value?.reason || error || "等待用量数据"
           }
         >
@@ -145,7 +146,7 @@ export function QuotaWidget({
           </span>
           <small>
             {row?.resetsAt
-              ? `${new Date(row.resetsAt).toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 重置`
+              ? `${new Date(row.resetsAt).toLocaleString(formatLocale(), { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 重置`
               : "暂无重置时间"}
           </small>
         </button>

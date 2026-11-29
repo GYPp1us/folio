@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { Code2, Maximize2, Image as ImageIcon } from "lucide-react";
 import { ArtifactLink, RichContext } from "./rich-context";
+import { WorkbenchContext } from "./workbench-context";
 import { api, Busy } from "./ui";
 import { TranslateButton } from "./Process";
 import { safeImageUrl } from "../shared/rich";
@@ -207,6 +208,7 @@ export function ReplyImage({
   alt?: string;
   locale?: "zh" | "en";
 }) {
+  const { openDetail } = useContext(WorkbenchContext);
   const [failed, setFailed] = useState(false),
     [expanded, setExpanded] = useState(false);
   if (!src) return null;
@@ -228,6 +230,26 @@ export function ReplyImage({
         onClick={() => setExpanded((v) => !v)}
       />
       {failed && <span className="muted">图片未能加载</span>}
+      {!failed && (
+        <button
+          className="text-button image-reader"
+          title="在画布查看图片"
+          onClick={() =>
+            openDetail(
+              alt || "图片",
+              <img
+                className="canvas-image"
+                alt={alt || "图片"}
+                src={src}
+                referrerPolicy="no-referrer"
+              />,
+            )
+          }
+        >
+          <Maximize2 size={13} />
+          放大
+        </button>
+      )}
     </span>
   );
 }

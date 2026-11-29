@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { ExternalLink, LogIn } from "lucide-react";
 import { api, Busy } from "./ui";
@@ -61,9 +62,9 @@ export function SandboxLoginPanel({
   return (
     <section className="sandbox-login">
       <div className="panel-row">
-        <strong>Claude 登录</strong>
+        <strong>{t("Claude 登录")}</strong>
         <span className="muted">
-          {mode === "web" ? "网页登录" : "长期 token"}
+          {mode === "web" ? t("网页登录") : t("长期 token")}
         </span>
       </div>
       <p className="muted">
@@ -84,7 +85,7 @@ export function SandboxLoginPanel({
             }
           >
             <LogIn size={13} />
-            {mode === "web" ? "重新网页登录" : "网页登录，启用套餐用量"}
+            {mode === "web" ? "重新网页登录" : t("网页登录，启用套餐用量")}
           </button>
           {mode === "web" && (
             <button
@@ -98,7 +99,7 @@ export function SandboxLoginPanel({
                 })
               }
             >
-              改用长期 token
+              {t("改用长期 token")}
             </button>
           )}
         </div>

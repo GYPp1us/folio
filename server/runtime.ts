@@ -1,4 +1,5 @@
 import { activityLabel, type ActivityPhase } from "../shared/activity.ts";
+import { resultPresentation } from "../shared/tool-view.ts";
 import { randomUUID } from "node:crypto";
 import {
   query,
@@ -236,6 +237,7 @@ export class RuntimeManager {
                     title: title || asset.name,
                     repo: connection.session.repo,
                     sessionId: connection.session.id,
+                    runId: run.id,
                     kind: "static",
                     createdAt: new Date().toISOString(),
                     state: "ready",
@@ -305,6 +307,7 @@ export class RuntimeManager {
               const report = await this.reports.publish(
                 connection.session.id,
                 options,
+                connection.run.id,
               );
               return {
                 content: [
@@ -590,6 +593,12 @@ export class RuntimeManager {
   async start(review: Review, options: RunOptions): Promise<Run> {
     const repo = this.store.session(review.sessionId)?.repo;
     if (!repo) throw fail("会话不存在", 404);
+    if (["dispatching", "running", "done"].includes(review.status))
+      throw fail("这份审阅已提交", 409);
+    if (review.status !== "prepared") throw fail("请先完成翻译与审阅");
+    // Claim the approval before waiting for the repository or SDK. A concurrent
+    // withdrawal, edit or second submit must see the claim immediately.
+    review.status = "dispatching";
     const activityId = "dispatch:" + review.id;
     this.store.activities.set(review.sessionId, activityId, "queued", {
       scope: "upstream",
@@ -613,6 +622,9 @@ export class RuntimeManager {
     this.dispatches.set(repo, dispatch);
     try {
       return await dispatch;
+    } catch (error) {
+      if (review.status === "dispatching") review.status = "prepared";
+      throw error;
     } finally {
       this.store.activities.clear(review.sessionId, activityId);
       if (this.dispatches.get(repo) === dispatch) this.dispatches.delete(repo);
@@ -622,8 +634,7 @@ export class RuntimeManager {
     review: Review,
     options: RunOptions,
   ): Promise<Run> {
-    if (review.status !== "prepared" || !review.english)
-      throw fail("请先完成翻译与审阅");
+    if (!review.english) throw fail("请先完成翻译与审阅");
     if (!config.translateUrl && review.mode !== "direct")
       throw fail("尚未配置翻译服务");
     const current = this.connections.get(review.sessionId);
@@ -666,6 +677,9 @@ export class RuntimeManager {
       });
       c.run.generation++;
       (c.run.pendingSteering ||= new Set()).add(uuid);
+      this.store.notify(review.sessionId, {
+        queued: [...c.run.pendingSteering],
+      });
       this.emit(c.run, { type: "user", text: "插话已排队", data: message });
       c.input.push({
         type: "user",
@@ -726,6 +740,7 @@ export class RuntimeManager {
     c.run = run;
     c.lastUsed = Date.now();
     this.runs.set(run.id, run);
+    this.store.notify(c.session.id, { startedRunId: run.id });
     review.status = "running";
     const uuid = randomUUID();
     this.store.add(review.sessionId, {
@@ -1085,7 +1100,15 @@ export class RuntimeManager {
             {
               toolId: block.tool_use_id,
               parentToolId: parent,
-              data: { isError: !!block.is_error, images },
+              data: {
+                isError: !!block.is_error,
+                images,
+                ...(msg.message.content.filter(
+                  (part) => part.type === "tool_result",
+                ).length === 1
+                  ? resultPresentation(call, msg.tool_use_result)
+                  : {}),
+              },
             },
           );
         }
@@ -1167,6 +1190,9 @@ export class RuntimeManager {
         for (const uuid of consumed) run.pendingSteering?.delete(uuid);
       // Older CLI producers do not echo client UUIDs. Their queue counter remains the fallback.
       else if ((msg.queued_turn_count || 0) === 0) run.pendingSteering?.clear();
+      this.store.notify(c.session.id, {
+        queued: [...(run.pendingSteering || [])],
+      });
       if (msg.subtype !== "success" || msg.is_error) {
         this.finish(
           c,
@@ -1253,6 +1279,13 @@ export class RuntimeManager {
     const run = c.run;
     if (!run || run.done) return;
     run.done = true;
+    run.pendingSteering?.clear();
+    c.session = {
+      ...(this.store.session(c.session.id) || c.session),
+      lastOutcome: type,
+    };
+    this.store.save(c.session);
+    this.store.notify(c.session.id, { queued: [], session: c.session });
     this.store.activities.clear(run.sessionId, "run:" + run.id);
     if (run.output.trim()) {
       const block = this.record(c, "final", "未完成的回复", run.output);
@@ -1274,6 +1307,42 @@ export class RuntimeManager {
     for (const pending of this.questions.values())
       if (pending.runId === run.id) pending.finish({ allow: false });
     c.lastUsed = Date.now();
+  }
+  async cancelSteering(sessionId: string, uuid: string) {
+    const c = this.connections.get(sessionId);
+    const run = c?.run;
+    if (!c || !run || run.done || !run.pendingSteering?.has(uuid))
+      throw fail("这条插话已被接收或不属于当前队列", 409);
+    // The pinned SDK implements the CLI cancellation receipt on its Query object.
+    const sdk = c.q as Query & {
+      cancelAsyncMessage?(uuid: string): Promise<boolean>;
+    };
+    if (typeof sdk.cancelAsyncMessage !== "function")
+      throw fail("当前 SDK 不支持撤回插话", 501);
+    if ((await this.bounded(sdk.cancelAsyncMessage(uuid))) !== true)
+      throw fail("执行器已开始处理这条插话，无法撤回", 409);
+    run.pendingSteering.delete(uuid);
+    const queuedEvent = run.events.find(
+      (event) =>
+        event.type === "user" &&
+        (event.data as { sdkUuid?: string })?.sdkUuid === uuid,
+    );
+    const message = queuedEvent?.data as
+      import("../shared/types.ts").Message | undefined;
+    if (queuedEvent)
+      Object.assign(queuedEvent, {
+        type: "notification",
+        text: "插话已撤回",
+        data: { uuid },
+      });
+    if (message) {
+      this.store.db
+        .prepare("DELETE FROM messages WHERE session_id=? AND id=?")
+        .run(sessionId, message.id);
+      this.store.notify(sessionId, { removedMessage: message.id });
+    }
+    this.store.notify(sessionId, { queued: [...run.pendingSteering] });
+    return { cancelled: true };
   }
   async interrupt(id: string) {
     const run = this.runs.get(id);
