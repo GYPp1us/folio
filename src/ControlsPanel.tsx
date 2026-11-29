@@ -1,7 +1,10 @@
+import { t } from "./i18n";
+import { formatLocale } from "./appearance";
 import { useEffect, useRef, useState } from "react";
 import { Play, RotateCcw } from "lucide-react";
 import { api, Busy, JsonView, Modal, Picker } from "./ui";
-import type { Capabilities, Session } from "../shared/types";
+import type { Capabilities, Message, Session } from "../shared/types";
+import { Checkpoint } from "./Checkpoint";
 import { planRows, sessionTokens, type SandboxUsage } from "../shared/usage";
 type Tab = "usage" | "context" | "extensions" | "tasks" | "files" | "sdk";
 export function ControlsPanel({
@@ -13,7 +16,9 @@ export function ControlsPanel({
   usageScope = "session",
   initialResult,
   tasks,
+  messages = [],
   onChanged,
+  embedded = false,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -23,7 +28,9 @@ export function ControlsPanel({
   usageScope?: "session" | "sandbox";
   initialResult?: { method: string; result: unknown };
   tasks: unknown[];
+  messages?: Message[];
   onChanged: (method: string, args: unknown[]) => void;
+  embedded?: boolean;
 }) {
   const [tab, setTab] = useState<Tab>(initialTab),
     [data, setData] = useState<unknown>(),
@@ -33,8 +40,7 @@ export function ControlsPanel({
     [args, setArgs] = useState('[{"skipBehaviors":true}]'),
     [mcp, setMcp] = useState<Record<string, unknown>[]>([]),
     [path, setPath] = useState("README.md"),
-    [checkpoint, setCheckpoint] = useState(""),
-    [rewind, setRewind] = useState<Record<string, unknown>>();
+    [checkpoint, setCheckpoint] = useState("");
   const [aggregate, setAggregate] = useState<SandboxUsage>();
   const identity = useRef(session?.id),
     requestId = useRef(0);
@@ -76,8 +82,6 @@ export function ControlsPanel({
       setData(response.result);
       if (name === "mcpServerStatus")
         setMcp(Array.isArray(response.result) ? response.result : []);
-      if (name === "rewindFiles")
-        setRewind(response.result as Record<string, unknown>);
       onChanged(name, parameters);
       return response.result;
     } catch (e) {
@@ -122,38 +126,40 @@ export function ControlsPanel({
   const formatTokens = (value: number | null) =>
     value === null ? "—" : value.toLocaleString();
   const descriptors = capabilities?.controls || [];
-  return (
-    <Modal
-      open={open}
-      onOpenChange={onOpenChange}
-      title="用量与控制"
-      description={session?.repo}
-      wide
-    >
-      <div className="tabs">
-        {(
-          [
-            { id: "usage", label: "用量" },
-            { id: "context", label: "上下文" },
-            { id: "extensions", label: "技能 / MCP" },
-            { id: "tasks", label: "任务" },
-            { id: "files", label: "文件" },
-            { id: "sdk", label: "SDK 控制" },
-          ] as const
-        ).map((t) => (
-          <button
-            key={t.id}
-            className={tab === t.id ? "active" : ""}
-            onClick={() => {
-              setTab(t.id);
-              setData(undefined);
-              setError("");
-            }}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
+  const checkpoints = messages.filter(
+    (message) => message.role === "user" && message.sdkUuid,
+  );
+  const selectedCheckpoint = checkpoints.find(
+    (message) => message.sdkUuid === checkpoint,
+  );
+  const body = (
+    <>
+      {!embedded && (
+        <div className="tabs">
+          {(
+            [
+              { id: "usage", label: "用量" },
+              { id: "context", label: "上下文" },
+              { id: "extensions", label: "技能 / MCP" },
+              { id: "tasks", label: "任务" },
+              { id: "files", label: "文件" },
+              { id: "sdk", label: "SDK 控制" },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              className={tab === t.id ? "active" : ""}
+              onClick={() => {
+                setTab(t.id);
+                setData(undefined);
+                setError("");
+              }}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
       {pending && (
         <div className="small-status">
           <Busy />
@@ -179,7 +185,7 @@ export function ControlsPanel({
               onClick={() => void readUsage()}
             >
               <RotateCcw size={13} />
-              刷新
+              {t("刷新")}
             </button>
           </div>
           <div
@@ -296,8 +302,9 @@ export function ControlsPanel({
                       )}
                       <small>
                         {window.resetsAt
-                          ? new Date(window.resetsAt).toLocaleString("zh-CN") +
-                            " 重置"
+                          ? new Date(window.resetsAt).toLocaleString(
+                              formatLocale(),
+                            ) + " 重置"
                           : ""}
                       </small>
                     </div>
@@ -404,10 +411,10 @@ export function ControlsPanel({
               </div>
             ))
           ) : (
-            <p className="muted">未配置 MCP 服务</p>
+            <p className="muted">{t("未配置 MCP 服务")}</p>
           )}
           <details>
-            <summary>增删 MCP（JSON 配置）</summary>
+            <summary>{t("增删 MCP（JSON 配置）")}</summary>
             <textarea
               className="code-input"
               defaultValue="{}"
@@ -431,17 +438,17 @@ export function ControlsPanel({
                 }
               }}
             >
-              应用 MCP 配置
+              {t("应用 MCP 配置")}
             </button>
           </details>
-          <h3>技能与命令</h3>
+          <h3>{t("技能与命令")}</h3>
           <div className="button-row">
             <button
               className="secondary"
               disabled={!!pending}
               onClick={() => void execute("reloadSkills")}
             >
-              重载技能
+              {t("重载技能")}
             </button>
             <button
               className="secondary"
@@ -450,14 +457,14 @@ export function ControlsPanel({
                 void execute("reloadPlugins", [{ holdOnCacheImpact: true }])
               }
             >
-              重载插件
+              {t("重载插件")}
             </button>
             <button
               className="secondary"
               disabled={!!pending}
               onClick={() => void execute("reloadOutputStyles")}
             >
-              重载输出样式
+              {t("重载输出样式")}
             </button>
           </div>
           <div className="command-table">
@@ -468,7 +475,7 @@ export function ControlsPanel({
               </div>
             ))}
           </div>
-          <h3>子代理定义</h3>
+          <h3>{t("子代理定义")}</h3>
           <JsonView value={capabilities?.agents || []} />
         </>
       )}
@@ -536,38 +543,38 @@ export function ControlsPanel({
             </button>
           </div>
           <h3>文件检查点</h3>
+          <label className="field">
+            选择历史消息
+            <select
+              value={selectedCheckpoint?.sdkUuid || ""}
+              onChange={(e) => setCheckpoint(e.target.value)}
+            >
+              <option value="">
+                {checkpoints.length
+                  ? "选择要预览的检查点"
+                  : "当前会话暂无检查点"}
+              </option>
+              {checkpoints
+                .slice()
+                .reverse()
+                .map((message) => (
+                  <option key={message.id} value={message.sdkUuid}>
+                    {new Date(message.createdAt).toLocaleString(formatLocale())}{" "}
+                    · {(message.chinese || message.original).slice(0, 70)}
+                  </option>
+                ))}
+            </select>
+          </label>
+          {session && selectedCheckpoint && (
+            <Checkpoint
+              key={selectedCheckpoint.id}
+              sessionId={session.id}
+              message={selectedCheckpoint}
+            />
+          )}
           <p className="muted">
-            从会话消息旁复制检查点 UUID。先预览，再执行回滚。
+            也可以从对话中点击任一用户消息旁的「检查点」查看变更范围。
           </p>
-          <input
-            value={checkpoint}
-            onChange={(e) => {
-              setCheckpoint(e.target.value);
-              setRewind(undefined);
-            }}
-            aria-label="检查点 UUID"
-            placeholder="用户消息 UUID"
-          />
-          <div className="button-row">
-            <button
-              className="secondary"
-              disabled={!checkpoint || !!pending}
-              onClick={() =>
-                void execute("rewindFiles", [checkpoint, { dryRun: true }])
-              }
-            >
-              预览回滚
-            </button>
-            <button
-              className="secondary danger-text"
-              disabled={!rewind?.canRewind || !!pending}
-              onClick={() =>
-                void execute("rewindFiles", [checkpoint, { dryRun: false }])
-              }
-            >
-              确认回滚文件
-            </button>
-          </div>
           {data !== undefined && <JsonView value={data} />}
         </>
       )}
@@ -624,6 +631,19 @@ export function ControlsPanel({
           {data !== undefined && <JsonView value={data} />}
         </>
       )}
+    </>
+  );
+  return embedded ? (
+    body
+  ) : (
+    <Modal
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t("用量与控制")}
+      description={session?.repo}
+      wide
+    >
+      {body}
     </Modal>
   );
 }

@@ -40,7 +40,7 @@ export async function startServer(
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error("测试服务器启动超时"));
-    }, 10000);
+    }, 25000);
     child.stdout.on("data", (c) => {
       if (c.toString().includes("Folio API")) {
         clearTimeout(timer);
@@ -57,9 +57,12 @@ export async function startServer(
   return {
     base,
     stop: async () => {
-      if (child.exitCode !== null) return;
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const exited = new Promise<void>((resolve) =>
+        child.once("exit", () => resolve()),
+      );
       child.kill("SIGTERM");
-      await new Promise<void>((r) => child.once("exit", () => r()));
+      await exited;
     },
   };
 }

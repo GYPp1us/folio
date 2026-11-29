@@ -2,30 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { Modal } from "./ui";
 
-export function ShellPanel({
-  repo,
-  onClose,
-}: {
-  repo: string;
-  onClose: () => void;
-}) {
-  return (
-    <Modal
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-      title="沙箱 Shell"
-      description={`${repo} · /work`}
-      wide
-    >
-      <Shell repo={repo} />
-    </Modal>
-  );
-}
-function Shell({ repo }: { repo: string }) {
+export function ShellPanel({ repo }: { repo: string }) {
   const root = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState("正在连接…"),
     [generation, setGeneration] = useState(0);

@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { useEffect, useState } from "react";
 import {
   Download,
@@ -8,148 +9,9 @@ import {
   Trash2,
   WifiOff,
 } from "lucide-react";
-import { api, Busy, JsonView } from "./ui";
-import type { PublicConfig } from "../shared/types";
+import { api, JsonView } from "./ui";
+
 import { SandboxLoginPanel } from "./SandboxLoginPanel";
-export function ConnectionForm({
-  config,
-  onSaved,
-}: {
-  config: PublicConfig;
-  onSaved: (config: PublicConfig) => void;
-}) {
-  const [url, setUrl] = useState(config.translatorUrl),
-    [model, setModel] = useState(config.translator),
-    [oauth, setOauth] = useState(""),
-    [key, setKey] = useState(""),
-    [visionModel, setVisionModel] = useState(config.visionModel || ""),
-    [visionUrl, setVisionUrl] = useState(config.visionUrl || ""),
-    [visionKey, setVisionKey] = useState(""),
-    [protocol, setProtocol] = useState(config.translatorProtocol),
-    [pending, setPending] = useState(false),
-    [error, setError] = useState("");
-  return (
-    <form
-      className="form"
-      onSubmit={(e) => {
-        e.preventDefault();
-        setPending(true);
-        setError("");
-        void api<PublicConfig>("/config", {
-          oauthToken: oauth,
-          translatorUrl: url,
-          translatorModel: model,
-          translatorKey: key,
-          translatorProtocol: protocol,
-          visionModel,
-          visionUrl,
-          visionKey,
-        })
-          .then(onSaved)
-          .catch((e) => setError(e.message))
-          .finally(() => setPending(false));
-      }}
-    >
-      <label className="field">
-        Claude OAuth token
-        <input
-          type="password"
-          autoComplete="off"
-          value={oauth}
-          onChange={(e) => setOauth(e.target.value)}
-          placeholder={
-            config.oauthConfigured ? "已配置，留空保留" : "claude setup-token"
-          }
-        />
-      </label>
-      <label className="field">
-        翻译接口
-        <input
-          type="url"
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          required
-          placeholder="https://provider.example/v1"
-        />
-      </label>
-      <label className="field">
-        翻译模型
-        <input
-          value={model}
-          onChange={(e) => setModel(e.target.value)}
-          required
-        />
-      </label>
-      <label className="field">
-        翻译 API Key
-        <input
-          type="password"
-          autoComplete="off"
-          value={key}
-          onChange={(e) => setKey(e.target.value)}
-          placeholder="留空保留"
-        />
-      </label>
-      <label className="field">
-        关闭翻译思考的接口协议
-        <select
-          value={protocol}
-          onChange={(e) => setProtocol(e.target.value as typeof protocol)}
-        >
-          <option value="auto">按接口与模型识别</option>
-          <option value="off">网关（reasoning_effort: off）</option>
-          <option value="openai">OpenAI（reasoning_effort: none）</option>
-          <option value="thinking">DeepSeek / GLM（thinking: disabled）</option>
-          <option value="qwen">Qwen / Ollama（enable_thinking: false）</option>
-        </select>
-      </label>
-      <details>
-        <summary>输出图片翻译</summary>
-        <div className="form">
-          <label className="field">
-            视觉翻译模型
-            <input
-              value={visionModel}
-              onChange={(e) => setVisionModel(e.target.value)}
-              placeholder="留空使用翻译模型（需支持图片）"
-            />
-          </label>
-          <label className="field">
-            视觉接口
-            <input
-              type="url"
-              value={visionUrl}
-              onChange={(e) => setVisionUrl(e.target.value)}
-              placeholder="留空沿用翻译接口"
-            />
-          </label>
-          <label className="field">
-            视觉 API Key
-            <input
-              type="password"
-              autoComplete="off"
-              value={visionKey}
-              onChange={(e) => setVisionKey(e.target.value)}
-              placeholder="留空沿用现有配置"
-            />
-          </label>
-          <p className="muted">
-            仅处理 Claude Code
-            生成的图片。用户上传的图片直接发送，不进入翻译服务。
-          </p>
-        </div>
-      </details>
-      <p className="muted">
-        翻译仅中继用户与 Claude Code
-        的发言，参考最近五轮；思考固定关闭。配置加密保存。
-      </p>
-      {error && <p className="error">{error}</p>}
-      <button className="primary" disabled={pending}>
-        {pending && <Busy />}保存连接
-      </button>
-    </form>
-  );
-}
 export function SandboxManager({
   repo,
   onDestroyed,
@@ -210,7 +72,7 @@ export function SandboxManager({
       <div className="panel-row">
         <span className="small-status">
           <Terminal size={15} />
-          {repo} · {status?.running ? "运行中" : "已停止"}
+          {repo} · {status?.running ? t("运行中") : t("已停止")}
         </span>
         <button
           className="secondary"
@@ -218,7 +80,7 @@ export function SandboxManager({
           onClick={() => void refresh()}
         >
           <RotateCcw size={13} />
-          刷新
+          {t("刷新")}
         </button>
       </div>
       <div className="small-status">
@@ -258,18 +120,20 @@ export function SandboxManager({
             }
           >
             {a.icon}
-            {a.label}
+            {t(a.label)}
           </button>
         ))}
       </div>
-      <h3>持久卷</h3>
+      <h3>{t("持久卷")}</h3>
       {["state", "work"].map((kind) => {
         const name = `cc-${kind}-${repo}`,
           info = list.find((v) => (v.name || v.id || v.volume) === name);
         return (
           <div className="volume-row" key={kind}>
             <div>
-              <strong>{kind === "state" ? "会话和配置" : "工作区代码"}</strong>
+              <strong>
+                {kind === "state" ? t("会话和配置") : t("工作区代码")}
+              </strong>
               <code>{name}</code>
               {info && (
                 <small>
@@ -288,7 +152,7 @@ export function SandboxManager({
               }
             >
               <Download size={13} />
-              备份
+              {t("备份")}
             </button>
           </div>
         );
@@ -297,7 +161,7 @@ export function SandboxManager({
         卷包含明文会话或代码；重建容器保留卷，删除工作台会话也不会删除卷。
       </p>
       <details>
-        <summary>容器与卷详情</summary>
+        <summary>{t("容器与卷详情")}</summary>
         <JsonView value={{ status, volumes }} />
       </details>
       <div className="danger-zone">
@@ -307,7 +171,7 @@ export function SandboxManager({
           onClick={() => setDestroy(true)}
         >
           <Trash2 size={13} />
-          完全销毁此沙箱
+          {t("完全销毁此沙箱")}
         </button>
         {destroy && (
           <>
@@ -330,7 +194,7 @@ export function SandboxManager({
             </label>
             <div className="button-row">
               <button className="secondary" onClick={() => setDestroy(false)}>
-                取消
+                {t("取消")}
               </button>
               <button
                 className="danger"
@@ -347,7 +211,7 @@ export function SandboxManager({
                     .finally(() => setPending(false));
                 }}
               >
-                确认永久删除
+                {t("确认永久删除")}
               </button>
             </div>
           </>

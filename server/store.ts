@@ -133,7 +133,7 @@ export class Store {
       id: randomUUID(),
       repo,
       title: "新会话",
-      downstreamMode: "messages",
+      downstreamMode: config.preferences.downstreamMode || "messages",
       stateVolume: `cc-state-${repo}`,
       workVolume: `cc-work-${repo}`,
       createdAt: new Date().toISOString(),

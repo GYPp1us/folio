@@ -1,291 +1,214 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { t } from "./i18n";
+import { formatLocale } from "./appearance";
+import { useEffect, useState } from "react";
 import {
   ArrowLeft,
-  ExternalLink,
+  ArrowUpRight,
   FileText,
   RefreshCw,
-  Square,
-  Trash2,
+  Search,
 } from "lucide-react";
-import { api, Busy, Modal } from "./ui";
 import type { Report } from "../shared/reports";
+import { api, Busy } from "./ui";
+import {
+  PublicationIcon,
+  StatePill,
+  displayState,
+  reportStates,
+} from "./ReportCards";
+import { ReportViewer } from "./ReportViewer";
+export { ReportViewer } from "./ReportViewer";
+export { SessionReports } from "./ReportCards";
 
-const states = {
-  ready: "静态快照",
-  running: "运行中",
-  stopped: "已停止",
-  error: "异常",
-};
 export function ReportsPage() {
   const id = /^\/report\/([a-f0-9-]{36})\/?$/.exec(location.pathname)?.[1];
   const [reports, setReports] = useState<Report[]>([]),
-    [report, setReport] = useState<Report>(),
-    [src, setSrc] = useState(""),
-    [error, setError] = useState(""),
-    [pending, setPending] = useState(""),
-    [locale, setLocale] = useState<"zh" | "en">("zh"),
-    [logs, setLogs] = useState<string>(),
-    [remove, setRemove] = useState<Report>();
-  const frame = useRef<HTMLIFrameElement>(null);
-  const frameSource = useRef("");
-  const refresh = useCallback(async () => {
+    [query, setQuery] = useState(""),
+    [repo, setRepo] = useState(""),
+    [kind, setKind] = useState(""),
+    [state, setState] = useState(""),
+    [revision, setRevision] = useState(0),
+    [loading, setLoading] = useState(true),
+    [error, setError] = useState("");
+  useEffect(() => {
+    if (id) return;
+    let alive = true;
+    setLoading(true);
     setError("");
-    try {
-      if (id) {
-        if (frameSource.current) {
-          setReport(await api<Report>(`/reports/${id}`));
-          return;
-        }
-        const value = await api<{ report: Report; src: string }>(
-          `/reports/${id}/view`,
-          {},
-        );
-        setReport(value.report);
-        setSrc(value.src);
-        frameSource.current = value.src;
-      } else setReports(await api<Report[]>("/reports"));
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, [id]);
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-  useEffect(() => {
-    const recovered = () => {
-      frameSource.current = "";
-      void refresh();
+    void api<Report[]>("/reports")
+      .then((result) => {
+        if (alive) setReports(result);
+      })
+      .catch((e) => {
+        if (alive) setError(e.message);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
     };
-    window.addEventListener("folio-connection-restored", recovered);
+  }, [id, revision]);
+  useEffect(() => {
+    const refresh = () => setRevision((n) => n + 1);
+    window.addEventListener("folio-connection-restored", refresh);
     return () =>
-      window.removeEventListener("folio-connection-restored", recovered);
-  }, [refresh]);
-  useEffect(() => {
-    if (
-      !id ||
-      !report ||
-      (report.kind !== "service" && report.translationState !== "pending")
-    )
-      return;
-    const timer = setInterval(
-      () => {
-        void api<Report>(`/reports/${id}`)
-          .then(setReport)
-          .catch(() => {});
-      },
-      report.translationState === "pending" ? 2000 : 30000,
-    );
-    return () => clearInterval(timer);
-  }, [id, report?.kind, report?.translationState]);
-  useEffect(() => {
-    frame.current?.contentWindow?.postMessage(
-      { type: "folio-locale", locale, dictionary: report?.translatedCatalog },
-      "*",
-    );
-  }, [locale, report?.translatedCatalog]);
-  const act = async (name: string, task: () => Promise<unknown>) => {
-    setPending(name);
-    setError("");
-    try {
-      await task();
-      await refresh();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setPending("");
-    }
-  };
-  const rows = id && report ? [report] : reports;
-  return (
-    <div className="reports-page">
-      <header className="report-topbar">
-        <a href={id ? "/report" : "/"} className="button-link">
-          <ArrowLeft size={15} />
-          {id ? "Reports" : "返回会话"}
+      window.removeEventListener("folio-connection-restored", refresh);
+  }, []);
+  if (id)
+    return (
+      <main className="publications-page standalone-view">
+        <a className="publications-back" href="/report">
+          <ArrowLeft size={15} /> Reports
         </a>
-        <span className="wordmark">{report?.title || "Reports"}</span>
+        <ReportViewer
+          reportId={id}
+          onDeleted={() => location.assign("/report")}
+        />
+      </main>
+    );
+  const search = query.trim().toLocaleLowerCase();
+  const matches = reports.filter(
+    (item) =>
+      (!repo || item.repo === repo) &&
+      (!kind || item.kind === kind) &&
+      (!state || displayState(item) === state) &&
+      (!search ||
+        [item.title, item.repo].some((value) =>
+          value.toLocaleLowerCase().includes(search),
+        )),
+  );
+  const filtered = Boolean(repo || kind || state || search);
+  return (
+    <main className="publications-page">
+      <a className="publications-back" href="/">
+        <ArrowLeft size={15} /> {t("返回工作台")}
+      </a>
+      <header className="publications-head">
+        <div>
+          <h1>Reports</h1>
+          <p>{t("浏览会话中发布的报告与临时服务。")}</p>
+        </div>
         <button
-          className="icon"
-          aria-label="刷新发布列表"
-          onClick={() => void refresh()}
+          className="publication-button"
+          disabled={loading}
+          aria-label={t("刷新发布列表")}
+          onClick={() => setRevision((n) => n + 1)}
         >
-          <RefreshCw size={15} />
+          {loading ? <Busy /> : <RefreshCw size={15} />} {t("刷新")}
         </button>
       </header>
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      {!id && !reports.length && !error && (
-        <p className="report-empty">
-          尚无发布。让 Claude 发布报告、Demo 或临时服务，链接会出现在这里。
-        </p>
-      )}
-      {rows.map((r) => (
-        <div className="report-item" key={r.id}>
-          <FileText size={17} />
-          <div>
-            <a href={`/report/${r.id}/`}>{r.title}</a>
-            <small>
-              {r.repo} ·{" "}
-              {
-                states[
-                  r.expiresAt && Date.parse(r.expiresAt) < Date.now()
-                    ? "stopped"
-                    : r.state
-                ]
-              }{" "}
-              · {new Date(r.createdAt).toLocaleString()}
-              {r.expiresAt
-                ? ` · ${new Date(r.expiresAt).toLocaleString()} 到期`
-                : r.size !== undefined
-                  ? ` · ${(r.size / 1024).toFixed(1)} KB`
-                  : ""}
-            </small>
-          </div>
-          <div className="report-actions">
-            {!id && (
-              <a className="icon" href={`/report/${r.id}/`} title="打开报告">
-                <ExternalLink size={14} />
-              </a>
-            )}
-            {r.kind === "service" && (
-              <button
-                onClick={() =>
-                  void act("logs", async () =>
-                    setLogs(
-                      (await api<{ text: string }>(`/reports/${r.id}/logs`))
-                        .text,
-                    ),
-                  )
-                }
-              >
-                日志
-              </button>
-            )}
-            {r.kind === "service" && r.state === "running" && (
-              <button
-                className="icon"
-                aria-label={`停止 ${r.title}`}
-                disabled={!!pending}
-                onClick={() =>
-                  void act("stop", () => api(`/reports/${r.id}/stop`, {}))
-                }
-              >
-                <Square size={14} />
-              </button>
-            )}
-            <button
-              className="icon"
-              aria-label={`删除 ${r.title}`}
-              disabled={!!pending}
-              onClick={() => setRemove(r)}
-            >
-              <Trash2 size={14} />
-            </button>
-          </div>
-        </div>
-      ))}
-      {report && src && (
-        <>
-          <div className="report-view-toolbar">
-            <span>{report.kind === "service" ? "临时服务" : "报告"}</span>
-            {(report.kind === "static" ||
-              report.catalog ||
-              report.translationState) && (
-              <>
-                <button
-                  className={locale === "zh" ? "active" : ""}
-                  onClick={() => setLocale("zh")}
-                >
-                  中文
-                </button>
-                <button
-                  className={locale === "en" ? "active" : ""}
-                  onClick={() => setLocale("en")}
-                >
-                  原文
-                </button>
-                {report.translationState === "pending" ? (
-                  <Busy />
-                ) : (
-                  report.translationState !== "done" && (
-                    <button
-                      disabled={!!pending}
-                      onClick={() =>
-                        void act("translate", () =>
-                          api(`/reports/${report.id}/translate`, {}),
-                        )
-                      }
-                    >
-                      翻译页面
-                    </button>
-                  )
-                )}
-              </>
-            )}
-          </div>
-          {report.state === "stopped" ? (
-            <p className="muted">服务已停止。可让 Claude 重新发布。</p>
-          ) : (
-            <iframe
-              ref={frame}
-              className="report-frame"
-              src={`${src}?locale=zh`}
-              title={report.title}
-              sandbox="allow-scripts allow-forms allow-downloads"
-              referrerPolicy="no-referrer"
-              onLoad={() =>
-                frame.current?.contentWindow?.postMessage(
-                  {
-                    type: "folio-locale",
-                    locale,
-                    dictionary: report.translatedCatalog,
-                  },
-                  "*",
-                )
-              }
+      <section className="publication-library" aria-label={t("发布列表")}>
+        <div className="publication-filters">
+          <label className="publication-search">
+            <Search size={16} />
+            <input
+              type="search"
+              aria-label={t("搜索发布")}
+              placeholder={t("搜索标题或仓库")}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
             />
-          )}
-        </>
-      )}
-      <Modal
-        open={logs !== undefined}
-        onOpenChange={(open) => {
-          if (!open) setLogs(undefined);
-        }}
-        title="服务日志"
-        wide
-      >
-        <pre className="json-view">{logs || "暂无日志"}</pre>
-      </Modal>
-      <Modal
-        open={!!remove}
-        onOpenChange={(open) => {
-          if (!open) setRemove(undefined);
-        }}
-        title="删除发布"
-      >
-        <p>
-          删除“{remove?.title}
-          ”及其发布快照，运行中的服务也会停止。工作区源文件保留。
-        </p>
-        <button
-          className="danger"
-          disabled={!!pending}
-          onClick={() => {
-            if (remove)
-              void act("delete", async () => {
-                await api(`/reports/${remove.id}`, undefined, "DELETE");
-                setRemove(undefined);
-                if (id) location.href = "/report";
-              });
-          }}
-        >
-          确认删除
-        </button>
-      </Modal>
-    </div>
+          </label>
+          <label>
+            {t("仓库")}
+            <select
+              aria-label={t("仓库")}
+              value={repo}
+              onChange={(e) => setRepo(e.target.value)}
+            >
+              <option value="">{t("全部仓库")}</option>
+              {Array.from(new Set(reports.map((item) => item.repo)))
+                .sort()
+                .map((value) => (
+                  <option key={value}>{value}</option>
+                ))}
+            </select>
+          </label>
+          <label>
+            {t("类型")}
+            <select
+              aria-label={t("类型")}
+              value={kind}
+              onChange={(e) => setKind(e.target.value)}
+            >
+              <option value="">{t("全部类型")}</option>
+              <option value="static">{t("静态报告")}</option>
+              <option value="service">{t("临时服务")}</option>
+            </select>
+          </label>
+          <label>
+            {t("状态")}
+            <select
+              aria-label={t("状态")}
+              value={state}
+              onChange={(e) => setState(e.target.value)}
+            >
+              <option value="">{t("全部状态")}</option>
+              {Object.entries(reportStates).map(([key, value]) => (
+                <option key={key} value={key}>
+                  {t(value)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {error && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
+        <div className="publication-list-head">
+          <h2>{t("发布记录")}</h2>
+          <span aria-live="polite">
+            {loading ? t("读取中…") : matches.length + t(" 项")}
+          </span>
+        </div>
+        {matches.map((item) => (
+          <a
+            key={item.id}
+            className="publication-row"
+            href={"/report/" + item.id + "/"}
+          >
+            <PublicationIcon kind={item.kind} />
+            <div className="publication-row-copy">
+              <strong>{item.title}</strong>
+              <small>
+                {item.repo} ·{" "}
+                {item.kind === "service" ? t("临时服务") : t("静态报告")}
+              </small>
+            </div>
+            <time dateTime={item.createdAt}>
+              {new Date(item.createdAt).toLocaleDateString(formatLocale())}
+            </time>
+            <StatePill report={item} />
+            <ArrowUpRight size={17} />
+          </a>
+        ))}
+        {!matches.length && !loading && !error && (
+          <div className="publication-empty">
+            <FileText size={25} />
+            <strong>
+              {filtered ? t("没有符合条件的发布") : t("还没有发布记录")}
+            </strong>
+            {filtered ? (
+              <button
+                className="publication-button"
+                onClick={() => {
+                  setQuery("");
+                  setRepo("");
+                  setKind("");
+                  setState("");
+                }}
+              >
+                {t("清除筛选")}
+              </button>
+            ) : (
+              <p>在会话中发布静态报告或启动临时服务后，可在这里打开。</p>
+            )}
+          </div>
+        )}
+      </section>
+    </main>
   );
 }

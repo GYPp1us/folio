@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { richParts, replaceRich } from "../shared/rich.ts";
 import { config } from "./config.ts";
+import { endpointKey } from "./provider-settings.ts";
 import { detect, maskOutput, protect } from "./privacy.ts";
 import type { Finding, Message } from "../shared/types.ts";
 export type DialogueTurn = { human: string; claude_code: string };
@@ -82,6 +83,7 @@ export async function translate(
     config.translateUrl.replace(/\/$/, "") + "/chat/completions",
     {
       method: "POST",
+      redirect: "error",
       signal: signal
         ? AbortSignal.any([signal, AbortSignal.timeout(90000)])
         : AbortSignal.timeout(90000),
@@ -147,11 +149,13 @@ async function structuredCompletion(
     ? config.visionModel || config.translateModel
     : config.translateModel;
   const key = image
-    ? config.visionKey || config.translateKey
+    ? config.visionKey ||
+      endpointKey(url, config.translateUrl, undefined, config.translateKey)
     : config.translateKey;
   if (!url) throw new Error("未配置翻译服务");
   const response = await fetch(url.replace(/\/$/, "") + "/chat/completions", {
     method: "POST",
+    redirect: "error",
     signal: signal
       ? AbortSignal.any([signal, AbortSignal.timeout(90000)])
       : AbortSignal.timeout(90000),

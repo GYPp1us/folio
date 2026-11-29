@@ -10,7 +10,8 @@
     "dev": "concurrently -k -n api,web \"tsx server/index.ts\" \"vite --host 127.0.0.1\"",
     "build": "tsc --noEmit && vite build",
     "start": "tsx server/index.ts",
-    "test": "tsx --test tests/*.test.ts",
+    "test": "tsx --test --test-concurrency=4 tests/*.test.ts",
+    "verify:ui": "tsx scripts/verify-workspace-ui.ts && tsx scripts/verify-session-ui.ts && tsx scripts/verify-reports-ui.ts && tsx scripts/verify-settings-ui.ts",
     "format": "prettier --write src server shared tests scripts *.json *.ts README.md"
   },
   "dependencies": {
@@ -47,6 +48,7 @@
     "@types/ws": "8.18.2",
     "@vitejs/plugin-react": "6.1.2",
     "concurrently": "10.0.6",
+    "playwright-core": "1.65.1",
     "prettier": "3.9.10",
     "typescript": "7.0.2",
     "vite": "8.3.5"

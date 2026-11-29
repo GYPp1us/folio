@@ -23,7 +23,8 @@ export type Review = {
   sessionId: string;
   original: string;
   findings: Finding[];
-  status: "review" | "preparing" | "prepared" | "running" | "done";
+  status:
+    "review" | "preparing" | "prepared" | "dispatching" | "running" | "done";
   english?: string;
   masked?: string;
   createdAt: string;
@@ -33,6 +34,8 @@ export type Review = {
   attachmentVersions?: Record<string, number>;
 };
 export type Session = {
+  workspaceState?: "running" | "review" | "error";
+  lastOutcome?: "done" | "error";
   id: string;
   title: string;
   repo: string;
@@ -130,6 +133,8 @@ export type Asset = {
   inlineKey?: string;
 };
 export type SessionSnapshot = {
+  queued?: string[];
+  review?: Review;
   activities?: import("./activity").Activity[];
   session: Session;
   messages: Message[];
@@ -146,6 +151,9 @@ export type QuotaSnapshot = {
   reason?: string;
 };
 export type PublicConfig = {
+  preferences?: Partial<import("./preferences.ts").Preferences>;
+  translatorKeyConfigured?: boolean;
+  visionKeyConfigured?: boolean;
   translator: string;
   translatorUrl: string;
   translatorReady: boolean;

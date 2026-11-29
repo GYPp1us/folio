@@ -187,7 +187,10 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
                   <input
                     type="url"
                     value={url}
-                    onChange={(e) => setUrl(e.target.value)}
+                    onChange={(e) => {
+                      setUrl(e.target.value);
+                      setKey("");
+                    }}
                     placeholder="https://provider.example/v1"
                     required
                   />
@@ -207,7 +210,11 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
                     autoComplete="off"
                     value={key}
                     onChange={(e) => setKey(e.target.value)}
-                    placeholder="留空保留已有凭证"
+                    placeholder={
+                      url === status?.defaults?.translatorUrl
+                        ? "留空保留已有凭证"
+                        : "新地址的密钥（可选）"
+                    }
                   />
                 </label>
                 <label className="field">

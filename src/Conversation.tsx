@@ -1,3 +1,4 @@
+import { formatLocale } from "./appearance";
 import {
   createContext,
   forwardRef,
@@ -13,9 +14,16 @@ import {
   type ReactNode,
 } from "react";
 import { Virtuoso, type VirtuosoHandle, type ListItem } from "react-virtuoso";
-import { ArrowDown, ChevronRight } from "lucide-react";
+import {
+  ArrowDown,
+  ChevronRight,
+  Files,
+  ListChecks,
+  GitBranch,
+} from "lucide-react";
 import {
   buildTranscript,
+  clusterExploration,
   StreamSegments,
   finalReplyStart,
   type TranscriptRow,
@@ -25,6 +33,12 @@ import type { Asset, Message, TraceBlock } from "../shared/types";
 import { ToolDetail, TranslateButton } from "./Process";
 import { CopyButton, RichText } from "./ui";
 import { AssetRail } from "./Assets";
+import { RichContext } from "./rich-context";
+import { WorkbenchContext } from "./workbench-context";
+import { Checkpoint } from "./Checkpoint";
+import { PlanList } from "./ToolContent";
+import { planSnapshot, string, toolInput, toolKind } from "../shared/tool-view";
+import { SessionReports } from "./ReportCards";
 
 export type ConversationHandle = { follow: () => void };
 type Mode = "tail" | "reading" | "final";
@@ -50,6 +64,8 @@ const Row = memo(function Row({
   onError,
   onOpen,
   onReference,
+  parentLabel,
+  active,
 }: {
   row: TranscriptRow;
   view: TranscriptView;
@@ -58,8 +74,12 @@ const Row = memo(function Row({
   onError: (s: string) => void;
   onOpen: (a: Asset) => void;
   onReference: (a: Asset) => void;
+  parentLabel?: string;
+  active: boolean;
 }) {
   const { message, block } = row;
+  const { sessionId } = useContext(RichContext);
+  const { openDetail } = useContext(WorkbenchContext);
   const text = <SegmentText row={row} view={view} />;
   return (
     <div
@@ -76,6 +96,8 @@ const Row = memo(function Row({
         <ToolDetail
           block={block}
           results={row.results}
+          parentLabel={parentLabel}
+          active={active}
           view={view}
           onError={onError}
           open={open}
@@ -93,21 +115,30 @@ const Row = memo(function Row({
                   <span className="tag">插话</span>
                 )}
                 <time>
-                  {new Date(message.createdAt).toLocaleTimeString("zh-CN", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
+                  {new Date(message.createdAt).toLocaleTimeString(
+                    formatLocale(),
+                    {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    },
+                  )}
                 </time>
-                {message.sdkUuid && (
+                {sessionId && message.sdkUuid && message.role === "user" && (
                   <button
                     className="text-button checkpoint"
+                    title="查看检查点与回滚影响"
                     onClick={() =>
-                      void navigator.clipboard
-                        .writeText(message.sdkUuid!)
-                        .then(() => onError("检查点 UUID 已复制"))
+                      openDetail(
+                        "文件检查点",
+                        <Checkpoint
+                          key={message.id}
+                          sessionId={sessionId}
+                          message={message}
+                        />,
+                      )
                     }
                   >
-                    检查点
+                    <GitBranch size={12} /> 检查点
                   </button>
                 )}
                 {message.role === "assistant" && !message.chinese && (
@@ -132,7 +163,11 @@ const Row = memo(function Row({
               </div>
             ) : (
               <div className="process-dialogue-head">
-                <span>{block?.parentToolId ? "子代理" : "Claude Code"}</span>
+                <span>
+                  {block?.parentToolId
+                    ? "子代理 · " + (parentLabel || "执行输出")
+                    : "Claude Code"}
+                </span>
                 {block && !block.chinese && (
                   <TranslateButton
                     path={`/blocks/${block.id}/translate`}
@@ -219,6 +254,9 @@ export const Conversation = forwardRef<
   },
   ref,
 ) {
+  const { sessionId } = useContext(RichContext);
+  const { openReport } = useContext(WorkbenchContext);
+  const [opened, setOpened] = useState<Set<string>>(() => new Set());
   const [expandedRuns, setExpandedRuns] = useState<Set<string>>(
     () => new Set(),
   );
@@ -230,11 +268,36 @@ export const Conversation = forwardRef<
       }),
     [messages, blocks, assets, view, activeRunId, expandedRuns],
   );
+  const clustered = useMemo(
+    () => clusterExploration(history, opened),
+    [history, opened],
+  );
+  const lastByRun = useMemo(() => {
+    const keys = new Map<string, string>();
+    for (const row of clustered) if (row.runId) keys.set(row.runId, row.key);
+    return keys;
+  }, [clustered]);
+  const parents = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const block of blocks)
+      if (block.toolId && toolKind(block) === "agent") {
+        const input = toolInput(block);
+        labels.set(
+          block.runId + ":" + block.toolId,
+          string(input.description || input.subagent_type),
+        );
+      }
+    return labels;
+  }, [blocks]);
+  const plan = useMemo(
+    () => (activeRunId ? planSnapshot(blocks, activeRunId) : []),
+    [blocks, activeRunId],
+  );
   const stream = useRef(new StreamSegments());
   const rows = useMemo(() => {
     const parts = stream.current.update(liveRunId ? liveText : "", liveRunId);
-    if (!parts.length) return history;
-    return history.concat(
+    if (!parts.length) return clustered;
+    return clustered.concat(
       parts.map((original, index): TranscriptRow => ({
         key: `stream:${liveRunId}:${index}`,
         kind: "stream",
@@ -247,13 +310,12 @@ export const Conversation = forwardRef<
         assets: [],
       })),
     );
-  }, [history, liveText, liveRunId]);
+  }, [clustered, liveText, liveRunId]);
   const list = useRef<VirtuosoHandle>(null),
     scroller = useRef<HTMLElement | null>(null),
     wrapper = useRef<HTMLDivElement>(null);
   const mode = useRef<Mode>("tail"),
-    [reading, setReading] = useState(false),
-    [opened, setOpened] = useState<Set<string>>(() => new Set());
+    [reading, setReading] = useState(false);
   const anchor = useRef<{ messageId: string; key: string } | null>(null),
     handled = useRef(""),
     frame = useRef(0),
@@ -330,7 +392,7 @@ export const Conversation = forwardRef<
   useImperativeHandle(ref, () => ({ follow }), [follow]);
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
   useLayoutEffect(() => {
-    const element = wrapper.current;
+    const element = scroller.current || wrapper.current;
     if (!element) return;
     const observer = new ResizeObserver(() =>
       setViewport(element.clientHeight),
@@ -458,6 +520,23 @@ export const Conversation = forwardRef<
           pause();
       }}
     >
+      {plan.length > 0 && (
+        <details className="live-plan" key={activeRunId}>
+          <summary>
+            <ListChecks size={15} />
+            <strong>当前计划</strong>
+            <span>
+              {plan.find((step) => step.status === "in_progress")?.label || ""}
+            </span>
+            <small>
+              {plan.filter((step) => step.status === "completed").length}/
+              {plan.length}
+            </small>
+            <ChevronRight size={13} />
+          </summary>
+          <PlanList items={plan} />
+        </details>
+      )}
       <FooterContext.Provider value={footer}>
         <Virtuoso
           className="conversation"
@@ -502,39 +581,86 @@ export const Conversation = forwardRef<
               follow();
             previousTop.current = top;
           }}
-          itemContent={(_index, row) =>
-            row.kind === "run-summary" && row.runId ? (
-              <div
-                className="transcript-item run-summary"
-                data-transcript-key={row.key}
-              >
-                <button
-                  type="button"
-                  id={"run-details-" + row.runId}
-                  aria-expanded={expandedRuns.has(row.runId)}
-                  onClick={(event) => toggleRun(row.runId!, event.detail === 0)}
+          itemContent={(_index, row) => (
+            <>
+              {row.kind === "exploration" && row.exploration ? (
+                <div
+                  className="transcript-item exploration-strip"
+                  data-transcript-key={row.key}
                 >
-                  <ChevronRight size={13} />
-                  <span>
-                    {expandedRuns.has(row.runId)
-                      ? "收起执行过程"
-                      : "展开执行过程"}
-                  </span>
-                  <small>{row.detailCount} 条</small>
-                </button>
-              </div>
-            ) : (
-              <Row
-                row={row}
-                view={view}
-                open={!!row.block && opened.has(row.block.id)}
-                onToggle={toggle}
-                onError={onError}
-                onOpen={onOpen}
-                onReference={onReference}
-              />
-            )
-          }
+                  <button
+                    type="button"
+                    aria-expanded={opened.has(row.key)}
+                    onClick={() => toggle(row.key, !opened.has(row.key))}
+                  >
+                    <Files size={15} />
+                    <strong>
+                      {[
+                        row.exploration.files &&
+                          `查阅 ${row.exploration.files} 个文件`,
+                        row.exploration.searches &&
+                          `检索 ${row.exploration.searches} 次`,
+                        row.exploration.directories &&
+                          `浏览 ${row.exploration.directories} 个目录`,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </strong>
+                    <small>{row.exploration.count} 步</small>
+                    <ChevronRight size={13} />
+                  </button>
+                </div>
+              ) : row.kind === "run-summary" && row.runId ? (
+                <div
+                  className="transcript-item run-summary"
+                  data-transcript-key={row.key}
+                >
+                  <button
+                    type="button"
+                    id={"run-details-" + row.runId}
+                    aria-expanded={expandedRuns.has(row.runId)}
+                    onClick={(event) =>
+                      toggleRun(row.runId!, event.detail === 0)
+                    }
+                  >
+                    <ChevronRight size={13} />
+                    <span>
+                      {expandedRuns.has(row.runId)
+                        ? "收起执行过程"
+                        : "展开执行过程"}
+                    </span>
+                    <small>{row.detailCount} 条</small>
+                  </button>
+                </div>
+              ) : (
+                <Row
+                  row={row}
+                  active={row.runId === activeRunId}
+                  parentLabel={
+                    row.block?.parentToolId
+                      ? parents.get(row.runId + ":" + row.block.parentToolId)
+                      : undefined
+                  }
+                  view={view}
+                  open={!!row.block && opened.has(row.block.id)}
+                  onToggle={toggle}
+                  onError={onError}
+                  onOpen={onOpen}
+                  onReference={onReference}
+                />
+              )}
+              {sessionId &&
+                row.runId &&
+                lastByRun.get(row.runId) === row.key && (
+                  <SessionReports
+                    sessionId={sessionId}
+                    runId={row.runId}
+                    active={activeRunId === row.runId}
+                    onOpen={openReport}
+                  />
+                )}
+            </>
+          )}
         />
       </FooterContext.Provider>
       {reading && (

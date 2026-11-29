@@ -93,6 +93,39 @@ test(
       assert.equal(first.status, 200);
       assert.ok(first.data.runId);
       assert.equal(first.data.review, undefined);
+      const withdrawn = await request("/messages", {
+        sessionId: session.id,
+        prompt: "Keep this temporary note",
+        mode: "direct",
+        steering: true,
+      });
+      assert.equal(withdrawn.data.runId, first.data.runId);
+      const queued = (await request("/sessions/" + session.id)).data.queued;
+      assert.equal(queued.length, 1);
+      const recovery = (await request("/sessions/" + session.id + "?tail=1"))
+        .data;
+      assert.equal(recovery.runId, first.data.runId);
+      assert.deepEqual(recovery.queued, queued);
+      assert.equal(
+        (
+          await request(
+            "/sessions/" + session.id + "/queue/" + queued[0],
+            undefined,
+            "DELETE",
+          )
+        ).data.cancelled,
+        true,
+      );
+      assert.equal(
+        (await request("/sessions/" + session.id)).data.queued.length,
+        0,
+      );
+      assert.equal(
+        (await request("/sessions/" + session.id)).data.messages.some(
+          (m: { original: string }) => m.original.includes("temporary note"),
+        ),
+        false,
+      );
       const steer = await request("/messages", {
         sessionId: session.id,
         prompt: "保持布局紧凑",
@@ -106,7 +139,7 @@ test(
       assert.ok(events.includes("插话已排队"));
       assert.ok(events.includes('"type":"done"'));
       assert.ok(!events.includes('"type":"error"'));
-      assert.equal(fake.inputs.length, 2);
+      assert.equal(fake.inputs.length, 3);
       assert.equal(fake.inputs[1].priority, "next");
       assert.equal(
         fake.controls.filter((c) => c.subtype === "interrupt").length,
@@ -118,7 +151,7 @@ test(
         mode: "automatic",
       });
       assert.ok(sensitive.data.review);
-      assert.equal(fake.inputs.length, 2);
+      assert.equal(fake.inputs.length, 3);
       const review = sensitive.data.review;
       await request(
         `/reviews/${review.id}`,

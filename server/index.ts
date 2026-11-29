@@ -29,6 +29,9 @@ import { RuntimeManager } from "./runtime.ts";
 import { makeSandboxSpawner, sandbox, authStatus } from "./sandbox.ts";
 import { SandboxLogins } from "./sandbox-login.ts";
 import { usesWebLogin } from "./auth-config.ts";
+import { probeClaude } from "./claude-probe.ts";
+import { endpoint, endpointKey } from "./provider-settings.ts";
+import { preferencesSchema, privacySchema } from "./preferences.ts";
 import { Quotas } from "./quota.ts";
 import { HTML_POLICY, previewHtml } from "./media.ts";
 import { sandboxTokens } from "../shared/usage.ts";
@@ -77,8 +80,12 @@ const review = (id: string) => {
     throw fail("审阅已过期，请重新检查", 404);
   return r;
 };
-const busy = (repo: string) => runtime.isBusy(repo);
+const busy = (repo: string) =>
+  runtime.isBusy(repo) || runtime.dispatches.has(repo);
 const publicConfig = () => ({
+  preferences: config.preferences,
+  translatorKeyConfigured: !!config.translateKey,
+  visionKeyConfigured: !!config.visionKey,
   translator: config.translateModel,
   translatorUrl: config.translateUrl,
   translatorReady: !!config.translateUrl,
@@ -263,8 +270,49 @@ registerReports(
     (logins.get(req.cookies.folio_session || "") || 0) > Date.now(),
 );
 app.get("/api/config", async () => publicConfig());
+app.post("/api/connections/claude/check", async (req) => {
+  const { repo } = z.object({ repo: repoSchema }).parse(req.body);
+  const info = (await sandbox(
+    "/sandbox/status?repo=" + encodeURIComponent(repo),
+  )) as { running?: boolean };
+  if (!info.running) throw fail("请先启动沙箱，然后检测授权。", 409);
+  const local = await authStatus(repo);
+  if (!local.loggedIn)
+    return {
+      ok: false,
+      message: "尚未检测到本机登录。请保存长期 token 或完成网页登录。",
+    };
+  return probeClaude(repo);
+});
+app.patch("/api/preferences", async (req) => {
+  const { retentionDays, ...changes } = preferencesSchema.parse(req.body);
+  persistConfig({
+    preferences: { ...config.preferences, ...changes },
+    ...(retentionDays !== undefined ? { retentionDays } : {}),
+  });
+  return publicConfig();
+});
+app.post("/api/preferences/preview", async (req) => {
+  const { text, ...policy } = privacySchema
+    .extend({ text: z.string().max(12000) })
+    .parse(req.body);
+  return {
+    findings: detect(text, { ...config.preferences, ...policy }).map(
+      ({ kind, label, start, end, secret }) => ({
+        kind,
+        label,
+        start,
+        end,
+        secret,
+      }),
+    ),
+  };
+});
 app.post("/api/config", async (req) => {
-  if ([...runtime.runs.values()].some((r) => !r.done))
+  if (
+    runtime.dispatches.size ||
+    [...runtime.runs.values()].some((r) => !r.done)
+  )
     throw fail("请先结束正在执行的任务", 409);
   const b = z
     .object({
@@ -290,22 +338,64 @@ app.post("/api/config", async (req) => {
     !["http:", "https:"].includes(new URL(b.visionUrl).protocol)
   )
     throw fail("视觉接口只支持 HTTP(S)");
+  const translateUrl = endpoint(b.translatorUrl ?? config.translateUrl);
+  const visionUrl = endpoint(b.visionUrl ?? config.visionUrl);
   persistConfig({
-    translateUrl: b.translatorUrl || "",
+    translateUrl,
     translateModel: b.translatorModel,
     translatorProtocol: b.translatorProtocol || config.translatorProtocol,
     oauth: b.oauthToken || config.oauth,
-    translateKey: b.translatorKey || config.translateKey,
+    translateKey: endpointKey(
+      translateUrl,
+      config.translateUrl,
+      b.translatorKey,
+      config.translateKey,
+    ),
     visionModel: b.visionModel ?? config.visionModel,
-    visionUrl: b.visionUrl ?? config.visionUrl,
-    visionKey: b.visionKey || config.visionKey,
+    visionUrl,
+    visionKey: endpointKey(
+      visionUrl || translateUrl,
+      config.visionUrl || config.translateUrl,
+      b.visionKey,
+      config.visionKey,
+    ),
   });
   // Reviews must be scanned/translated again after connection changes.
   await runtime.shutdown();
   reviews.clear();
   return publicConfig();
 });
-app.get("/api/sessions", async () => store.sessions());
+function awaitingReview(item: Review) {
+  return (
+    (item.mode === "manual" || item.findings.length > 0) &&
+    (item.status === "review" || item.status === "prepared") &&
+    Date.now() - Date.parse(item.createdAt) < 2 * 3600000
+  );
+}
+function currentReview(sessionId: string) {
+  return Array.from(reviews.values()).findLast(
+    (item) => item.sessionId === sessionId && awaitingReview(item),
+  );
+}
+app.get("/api/sessions", async () => {
+  const awaiting = new Set<string>();
+  for (const item of reviews.values())
+    if (awaitingReview(item)) awaiting.add(item.sessionId);
+  return store.sessions().map((item) => {
+    const run = runtime.activeFor(item.id);
+    const needsInput =
+      awaiting.has(item.id) ||
+      store.activities.list(item.id).some((a) => a.phase === "waiting_user");
+    const workspaceState = needsInput
+      ? "review"
+      : run && !run.done
+        ? "running"
+        : item.lastOutcome === "error"
+          ? "error"
+          : undefined;
+    return { ...item, workspaceState };
+  });
+});
 app.post<{ Params: { id: string } }>(
   "/api/uploads/:id",
   { bodyLimit: MAX_ASSET_BYTES },
@@ -487,6 +577,7 @@ app.get<{ Params: { id: string }; Querystring: { stream?: string } }>(
     };
     store.events.on("change", listener);
     send("snapshot", {
+      queued: [...(runtime.activeFor(s.id)?.pendingSteering || [])],
       messages: store.visibleMessages(s.id),
       blocks: store.blocks(s.id),
       assets: store.assets(s.id),
@@ -516,17 +607,21 @@ app.get<{ Params: { id: string }; Querystring: { tail?: string } }>(
   "/api/sessions/:id",
   async (req) => {
     const s = session(req.params.id);
-    if (req.query.tail === "1")
-      return { session: s, messages: store.visibleMessages(s.id, 8) };
-    return {
+    const run = runtime.activeFor(s.id);
+    const state = {
       session: s,
+      runId: run && !run.done ? run.id : undefined,
+      review: currentReview(s.id),
+      queued: [...(run?.pendingSteering || [])],
+    };
+    if (req.query.tail === "1")
+      return { ...state, messages: store.visibleMessages(s.id, 8) };
+    return {
+      ...state,
       messages: store.visibleMessages(s.id),
       blocks: store.blocks(s.id),
       assets: store.assets(s.id),
       activities: store.activities.list(s.id),
-      runId: runtime.activeFor(s.id)?.done
-        ? undefined
-        : runtime.activeFor(s.id)?.id,
     };
   },
 );
@@ -604,7 +699,19 @@ function createReview(
   reviews.set(r.id, r);
   return r;
 }
+function checkReviewPolicy(r: Review) {
+  if (
+    detect(r.original).some(
+      (match) =>
+        !r.findings.some(
+          (f) => f.value === match.value && (!match.secret || f.secret),
+        ),
+    )
+  )
+    throw fail("隐私规则已更新，请返回输入框重新检查。", 409);
+}
 async function prepare(r: Review) {
+  checkReviewPolicy(r);
   if (!["review", "prepared"].includes(r.status))
     throw fail("此审阅已在处理", 409);
   if (r.findings.some((f) => ["pending", "rewrite"].includes(f.strategy)))
@@ -651,6 +758,7 @@ async function prepare(r: Review) {
         : command
           ? command[1] + (translated ? " " + translated : "")
           : translated;
+    checkReviewPolicy(r);
     if (JSON.stringify(r.findings) !== snapshot)
       throw fail("隐私选择已变化，请重新翻译", 409);
     r.masked = refs.restore(english);
@@ -745,6 +853,21 @@ app.patch<{ Params: { id: string } }>("/api/reviews/:id", async (req) => {
 app.post<{ Params: { id: string } }>("/api/reviews/:id/prepare", async (req) =>
   prepare(review(req.params.id)),
 );
+app.delete<{ Params: { id: string } }>("/api/reviews/:id", async (req) => {
+  const item = review(req.params.id);
+  if (!["review", "prepared"].includes(item.status))
+    throw fail("审阅正在处理", 409);
+  reviews.delete(item.id);
+  return { ok: true };
+});
+app.delete<{ Params: { id: string; uuid: string } }>(
+  "/api/sessions/:id/queue/:uuid",
+  async (req) =>
+    runtime.cancelSteering(
+      session(req.params.id).id,
+      z.string().uuid().parse(req.params.uuid),
+    ),
+);
 app.post("/api/messages", async (req) => {
   const b = runOptions
     .extend({
@@ -806,7 +929,9 @@ app.post("/api/messages", async (req) => {
 });
 app.post("/api/runs", async (req) => {
   const b = runOptions.extend({ reviewId: z.string().uuid() }).parse(req.body);
-  return { id: (await runtime.start(review(b.reviewId), b)).id };
+  const checked = review(b.reviewId);
+  checkReviewPolicy(checked);
+  return { id: (await runtime.start(checked, b)).id };
 });
 app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
   "/api/sessions/:id/capabilities",
@@ -1037,7 +1162,7 @@ const housekeeper = setInterval(() => {
   for (const [id, r] of reviews)
     if (
       Date.now() - Date.parse(r.createdAt) > 7200000 &&
-      r.status !== "running"
+      r.status !== "dispatching"
     )
       reviews.delete(id);
   void runtime.housekeep();

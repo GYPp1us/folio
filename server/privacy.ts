@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { Finding } from "../shared/types.ts";
+import { config } from "./config.ts";
+import type { PrivacyOptions } from "../shared/preferences.ts";
 
 // Detection runs on this server before any translation/model request.
 const rules: {
@@ -93,11 +95,20 @@ rules.sort(
     Number(b.kind === "URL_CREDENTIAL") - Number(a.kind === "URL_CREDENTIAL"),
 );
 
-export function detect(text: string): Finding[] {
+export function detect(
+  text: string,
+  options: Partial<PrivacyOptions> = config.preferences,
+): Finding[] {
   const found: Finding[] = [];
   for (const rule of rules) {
+    if (
+      !rule.secret &&
+      options.disabledRules?.some((kind) => kind === rule.kind)
+    )
+      continue;
     for (const match of text.matchAll(new RegExp(rule.pattern))) {
       const value = match[rule.group ?? 0];
+      if (!rule.secret && options.allowedWords?.includes(value)) continue;
       const start =
         match.index! + (rule.group ? match[0].lastIndexOf(value) : 0);
       const end = start + value.length;
@@ -133,6 +144,21 @@ export function detect(text: string): Finding[] {
           true,
         ),
       );
+  }
+  for (const word of [...(options.sensitiveWords || [])].sort(
+    (a, b) => b.length - a.length,
+  )) {
+    if (!word || options.allowedWords?.includes(word)) continue;
+    let start = text.indexOf(word);
+    while (
+      start >= 0 &&
+      found.some((f) => start < f.end && start + word.length > f.start)
+    )
+      start = text.indexOf(word, start + 1);
+    if (start < 0 || found.some((f) => f.value === word)) continue;
+    found.push(
+      makeFinding("CUSTOM", "自定义敏感词", word, start, start + word.length),
+    );
   }
   return found.sort((a, b) => a.start - b.start);
 }

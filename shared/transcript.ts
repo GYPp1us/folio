@@ -2,11 +2,19 @@ import { richParts } from "./rich";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Asset, Message, TraceBlock } from "./types";
 import { isToolDetail } from "./tool-progress";
+import { toolKind, toolInput, string, toolName } from "./tool-view";
 export type TranscriptView = "zh" | "both" | "original";
 type Segment = { original: string; chinese?: string; bilingual: boolean };
 export type TranscriptRow = Segment & {
   key: string;
-  kind: "message" | "dialogue" | "tool" | "stream" | "run-summary";
+  kind:
+    "message" | "dialogue" | "tool" | "stream" | "run-summary" | "exploration";
+  exploration?: {
+    files: number;
+    searches: number;
+    directories: number;
+    count: number;
+  };
   detailCount?: number;
   runId?: string;
   message?: Message;
@@ -231,6 +239,63 @@ export function finalReplyStart(rows: TranscriptRow[], runId: string) {
     )
       return i;
   return -1;
+}
+
+// Keep expanded children as real rows so a single long search remains virtualized.
+export function clusterExploration(
+  rows: TranscriptRow[],
+  expanded: ReadonlySet<string>,
+) {
+  const out: TranscriptRow[] = [];
+  let group: TranscriptRow[] = [];
+  const flush = () => {
+    if (group.length < 2) {
+      out.push(...group);
+      group = [];
+      return;
+    }
+    const files = new Set<string>();
+    let directories = 0,
+      searches = 0;
+    for (const { block } of group) {
+      if (toolKind(block!) === "read")
+        files.add(string(toolInput(block!).file_path) || block!.id);
+      else if (toolName(block!) === "LS") directories++;
+      else searches++;
+    }
+    const first = group[0],
+      key = "explore:" + first.key;
+    out.push({
+      ...first,
+      key,
+      kind: "exploration",
+      exploration: {
+        files: files.size,
+        searches,
+        directories,
+        count: group.length,
+      },
+    });
+    if (expanded.has(key)) for (const child of group) out.push(child);
+    group = [];
+  };
+  for (const row of rows) {
+    const type = row.block && toolKind(row.block);
+    if (row.kind === "tool" && (type === "read" || type === "search")) {
+      if (
+        group.length &&
+        (row.runId !== group[0].runId ||
+          row.block?.parentToolId !== group[0].block?.parentToolId)
+      )
+        flush();
+      group.push(row);
+    } else {
+      flush();
+      out.push(row);
+    }
+  }
+  flush();
+  return out;
 }
 
 // Freeze complete streaming chunks. Only the unsealed tail is reparsed;

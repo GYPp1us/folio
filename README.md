@@ -131,6 +131,8 @@ npm run dev
 
 浅色和黑色主题都可选自定义背景。把透明 PNG 保存为 `src/assets/folio-wallpaper.png` 后重新构建；这份本地个性化资源由 Git 忽略。
 
+工作区按仓库组织历史会话。会话内可以在右侧对照文件差异、操作终端、预览报告，以及查看检查点影响。设置中心管理外观、语言、连接、隐私策略和沙箱。独立 Reports 页提供筛选、视口与双语预览、快照导出及临时服务管理。[工作台验收与复现步骤](docs/workbench-acceptance.md)
+
 ## 自托管
 
 [使用指南](docs/guide.md) · [部署指南](deploy/README.md) · [环境变量](.env.example) · [第三方致谢](THIRD_PARTY_NOTICES.md)

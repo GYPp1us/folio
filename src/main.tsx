@@ -9,19 +9,17 @@ import "./setup.css";
 import "./workspace.css";
 import "./theme.css";
 import "./interaction.css";
+import "./studio.css";
+import "./execution.css";
 import { App } from "./App";
-import { applyTheme, savedTheme } from "./ThemeToggle";
-const wallpapers = import.meta.glob<string>("./assets/folio-wallpaper.png", {
+import { applyAppearance, setBundledWallpaper } from "./appearance";
+const bundled = import.meta.glob<string>("./assets/folio-wallpaper.png", {
   eager: true,
   import: "default",
   query: "?url",
 });
-const wallpaper = wallpapers["./assets/folio-wallpaper.png"];
-if (wallpaper) {
-  document.documentElement.dataset.wallpaper = "";
-  document.documentElement.style.setProperty("--folio-wallpaper", "url(" + JSON.stringify(wallpaper) + ")");
-}
-applyTheme(savedTheme());
+setBundledWallpaper(bundled["./assets/folio-wallpaper.png"]);
+applyAppearance();
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <App />

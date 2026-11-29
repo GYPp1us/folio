@@ -1,31 +1,8 @@
-// Runs the actual transport against cc-sandbox; no Claude API request or OAuth needed.
-// Run on the sandbox host: sudo node scripts/sandbox-smoke.mjs
-import { readFileSync } from "node:fs";
-import { stripTypeScriptTypes } from "node:module";
-
-const source = readFileSync(
-  new URL("../server/sandbox.ts", import.meta.url),
-  "utf8",
-);
-const config = {
-  sandboxUrl: process.env.CC_SANDBOX_URL || "http://127.0.0.1:8123",
-  token: readFileSync(
-    process.env.CC_SANDBOX_TOKEN_FILE || "/etc/cc-sandbox/token",
-    "utf8",
-  ).trim(),
-};
-// The transpiled test module imports only node builtins. Token stays in memory.
-const transpiled = stripTypeScriptTypes(
-  source.replace(
-    /import \{ config \} from ["']\.\/config\.ts["'];/,
-    "const config = globalThis.__sandboxSmokeConfig;",
-  ),
-);
-globalThis.__sandboxSmokeConfig = config;
-const { makeSandboxSpawner, sandbox } = await import(
-  "data:text/javascript;base64," + Buffer.from(transpiled).toString("base64")
-);
-delete globalThis.__sandboxSmokeConfig;
+// Exercise the same transport implementation used by the API.
+if (!process.env.CC_SANDBOX_TOKEN && !process.env.CC_SANDBOX_TOKEN_FILE)
+  process.env.CC_SANDBOX_TOKEN_FILE = "/etc/cc-sandbox/token";
+await import("tsx/esm");
+const { makeSandboxSpawner, sandbox } = await import("../server/sandbox.ts");
 const repo = "yijing-smoke-" + Date.now().toString(36);
 try {
   await sandbox("/sandbox/start", "POST", { repo });
